@@ -7,6 +7,7 @@ charset-normalizer==3.4.7
 colorama==0.4.6
 cryptography==47.0.0
 distro==1.9.0
+dj-database-url==3.0.1
 Django==6.0.4
 google-ai-generativelanguage==0.6.15
 google-api-core==2.30.3
@@ -28,6 +29,7 @@ protobuf==5.29.6
 pyasn1==0.6.3
 pyasn1_modules==0.4.2
 pycparser==3.0
+psycopg[binary]==3.2.12
 pydantic==2.13.3
 pydantic_core==2.46.3
 pyparsing==3.3.2
