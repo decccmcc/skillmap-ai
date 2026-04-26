@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+
+{% block title %}Gap Analyzer{% endblock %}
+
+{% block content %}
+  <h1>CV vs JD Gap Analysis</h1>
+  <form method="post">
+    {% csrf_token %}
+    <div>
+      <label for="job_title">Job title</label><br>
+      <input id="job_title" name="job_title" type="text">
+    </div>
+    <div>
+      <label for="cv_text">CV text</label><br>
+      <textarea id="cv_text" name="cv_text" rows="12" required></textarea>
+    </div>
+    <div>
+      <label for="jd_text">Job description text</label><br>
+      <textarea id="jd_text" name="jd_text" rows="12" required></textarea>
+    </div>
+    <button type="submit">Analyze</button>
+  </form>
+{% endblock %}
