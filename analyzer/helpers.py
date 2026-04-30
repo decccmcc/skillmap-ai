@@ -3,7 +3,92 @@ Helper functions for document extraction and JSON parsing.
 """
 
 import json
+import logging
 import re
+
+try:
+    from django.conf import settings
+    DEBUG = getattr(settings, 'DEBUG', False)
+    PREVIEW_CHARS = getattr(settings, 'EXTRACTION_PREVIEW_CHARS', 8000)
+except Exception:
+    # allow helpers to be imported outside Django runtime (e.g., in simple scripts)
+    DEBUG = False
+    PREVIEW_CHARS = 2000
+
+logger = logging.getLogger(__name__)
+
+CV_SECTION_HEADERS = {
+    'skills': ['skill', 'technical', 'technology', 'proficiency', 'core skills'],
+    'experience': ['experience', 'work', 'employment', 'background'],
+    'education': ['education', 'degree', 'certification', 'course'],
+}
+
+JD_REQUIREMENT_HEADERS = [
+    'require', 'must have', 'qualification', 'essential', 'essential:',
+    'essential qualification', 'essential qualifications', 'skills & experience',
+    'skills and experience',
+]
+JD_RESPONSIBILITY_HEADERS = [
+    'responsib', 'duties', 'tasks', 'what you', "what you'll", "what you'll work",
+]
+JD_NICE_TO_HAVE_HEADERS = ['nice', 'preferred', 'ideal', 'bonus', 'desirable']
+JD_SECTION_BREAK_HEADERS = [
+    'what you\'ll get', 'what you will get', 'key performance indicators',
+    'company overview', 'about us', 'benefits',
+]
+
+CV_SKIP_PATTERNS = ['please', 'thank', 'apply', 'job posting', 'equal opportunity']
+JD_SKIP_PATTERNS = [
+    'culture', 'values', 'join our', 'we offer', 'our team', 'company mission',
+    'apply now', 'contact us',
+]
+
+
+def _preview_len():
+    return PREVIEW_CHARS if DEBUG else min(500, PREVIEW_CHARS)
+
+
+def _normalize_lines(text):
+    return [line.strip() for line in text.split('\n') if line.strip()]
+
+
+def _contains_any(line_lower, patterns):
+    return any(pattern in line_lower for pattern in patterns)
+
+
+def _is_header_like_line(line_lower):
+    cleaned = line_lower.strip(' :-')
+    if not cleaned:
+        return False
+    word_count = len(cleaned.split())
+    return word_count <= 8 and not any(p in cleaned for p in ['.', '!', '?'])
+
+
+def _is_header_match(line_lower, patterns):
+    if not _is_header_like_line(line_lower):
+        return False
+    return _contains_any(line_lower, patterns)
+
+
+def _log_extraction(name, original_text, extracted_text):
+    original_len = len(original_text)
+    original_words = len(original_text.split())
+    extracted_len = len(extracted_text)
+    extracted_words = len(extracted_text.split())
+    reduction = round(100 * (1 - extracted_len / original_len)) if original_len > 0 else 0
+    preview_len = _preview_len()
+
+    logger.info(
+        f"\n{'='*70}\n"
+        f"{name} EXTRACTION SUMMARY\n"
+        f"{'='*70}\n"
+        f"Original: {original_len} chars, {original_words} words\n"
+        f"Extracted: {extracted_len} chars, {extracted_words} words\n"
+        f"Reduction: {reduction}% smaller\n"
+        f"{'─'*70}\n"
+        f"EXTRACTED DATA (first {preview_len} chars):\n{extracted_text[:preview_len]}\n"
+        f"{'='*70}"
+    )
 
 
 def extract_cv_summary(cv_text):
@@ -13,46 +98,42 @@ def extract_cv_summary(cv_text):
     Preserves: skills, experience, years, education, achievements.
     
     """
-    lines = cv_text.split('\n')
-    sections = {'summary': [], 'experience': [], 'skills': []}
+    lines = _normalize_lines(cv_text)
+    sections = {'summary': [], 'experience': [], 'skills': [], 'education': []}
     current_section = 'summary'
-    
+
     for line in lines:
-        line = line.strip()
-        if not line or line.startswith('-'):
-            continue
-        
-        # Detect section headers
         line_lower = line.lower()
-        if any(x in line_lower for x in ['skill', 'technical', 'technology', 'proficiency']):
+
+        if _contains_any(line_lower, CV_SECTION_HEADERS['skills']):
             current_section = 'skills'
             continue
-        elif any(x in line_lower for x in ['experience', 'work', 'employment', 'background']):
+        if _contains_any(line_lower, CV_SECTION_HEADERS['experience']):
             current_section = 'experience'
             continue
-        elif any(x in line_lower for x in ['education', 'degree', 'certification', 'course']):
-            current_section = 'experience'  # Treat education as part of experience
+        if _contains_any(line_lower, CV_SECTION_HEADERS['education']):
+            current_section = 'education'
             continue
-        
-        # Skip obvious any boilerplate or non-informative lines
-        if any(x in line_lower for x in ['please', 'thank', 'apply', 'job posting', 'equal opportunity']):
+
+        if _contains_any(line_lower, CV_SKIP_PATTERNS):
             continue
-        
+
         sections[current_section].append(line)
-    
-    # Combine sections limiting length
+
     result = []
     if sections['summary']:
-        summary_text = ' '.join(sections['summary'][:3])  # First 3 lines of summary
-        result.append(summary_text[:250]) 
+        result.append(' '.join(sections['summary'][:6])[:700])
     if sections['experience']:
-        exp_text = ' '.join(sections['experience'][:5])  # First 5 experience items
-        result.append(f"Experience: {exp_text[:300]}") 
+        result.append(f"Experience: {' '.join(sections['experience'][:16])[:1400]}")
     if sections['skills']:
-        skills_text = ', '.join(sections['skills'][:20])  # First 20 skills
-        result.append(f"Skills: {skills_text[:250]}")
-    
-    return ' '.join(result)
+        result.append(f"Skills: {', '.join(sections['skills'][:60])[:700]}")
+    if sections['education']:
+        result.append(f"Education: {' '.join(sections['education'][:8])[:500]}")
+
+    extracted = ' '.join(result).strip()
+    _log_extraction('CV', cv_text, extracted)
+
+    return extracted
 
 
 def extract_jd_summary(jd_text):
@@ -63,47 +144,60 @@ def extract_jd_summary(jd_text):
     
     
     """
-    lines = jd_text.split('\n')
+    lines = _normalize_lines(jd_text)
     sections = {'requirements': [], 'responsibilities': [], 'nice_to_have': []}
+    essential_lines = []
     current_section = 'requirements'
-    
+    in_essential_section = False
+
     for line in lines:
-        line = line.strip()
-        if not line or len(line) < 5:
+        if len(line) < 3:
             continue
-        
-        # Detect section headers
+
         line_lower = line.lower()
-        if any(x in line_lower for x in ['require', 'must have', 'qualification']):
+
+        if _is_header_match(line_lower, JD_REQUIREMENT_HEADERS):
             current_section = 'requirements'
+            in_essential_section = 'essential' in line_lower or 'skills & experience' in line_lower or 'skills and experience' in line_lower
             continue
-        elif any(x in line_lower for x in ['responsib', 'duties', 'tasks', 'will']):
+        if _is_header_match(line_lower, JD_RESPONSIBILITY_HEADERS):
+            current_section = 'responsibilities'
+            in_essential_section = False
+            continue
+        if _is_header_match(line_lower, JD_NICE_TO_HAVE_HEADERS):
+            current_section = 'nice_to_have'
+            in_essential_section = False
+            continue
+
+        if _is_header_match(line_lower, JD_SECTION_BREAK_HEADERS):
+            in_essential_section = False
             current_section = 'responsibilities'
             continue
-        elif any(x in line_lower for x in ['nice', 'preferred', 'ideal', 'bonus']):
-            current_section = 'nice_to_have'
+
+        if _contains_any(line_lower, JD_SKIP_PATTERNS):
             continue
-        
-        # Skip obvious marketing/culture text
-        if any(x in line_lower for x in ['culture', 'values', 'join our', 'we offer', 'our team', 'company mission',
-                                          'apply now', 'contact us', 'benefits:', 'salary', 'location']):
-            continue
-        
-        sections[current_section].append(line)
-    
-    # Combine sections, preserving requirements and responsibilities fully
+
+        if in_essential_section:
+            essential_lines.append(line)
+        else:
+            sections[current_section].append(line)
+
     result = []
-    if sections['requirements']:
-        req_text = ' '.join(sections['requirements'][:10])  # First 10 requirement items
-        result.append(f"Requires: {req_text[:300]}") 
+    if sections['requirements'] or essential_lines:
+        req_text = ' '.join(essential_lines + sections['requirements'])
+        result.append(f"Requires: {req_text[:1600]}")
     if sections['responsibilities']:
-        resp_text = ' '.join(sections['responsibilities'][:8])  # First 8 responsibilities
-        result.append(f"Responsibilities: {resp_text[:250]}") 
+        resp_text = ' '.join(sections['responsibilities'][:14])
+        result.append(f"Responsibilities: {resp_text[:900]}")
     if sections['nice_to_have']:
-        nice_text = ' '.join(sections['nice_to_have'][:5])  # Nice-to-have items
-        result.append(f"Nice-to-have: {nice_text[:150]}") 
-    
-    return ' '.join(result)
+        nice_text = ' '.join(sections['nice_to_have'][:10])
+        result.append(f"Nice-to-have: {nice_text[:500]}")
+
+    extracted = ' '.join(result).strip()
+    _log_extraction('JD', jd_text, extracted)
+
+    return extracted
+
 
 
 def parse_json_response(text):
@@ -147,3 +241,4 @@ def parse_json_response(text):
             except json.JSONDecodeError:
                 pass
         raise json.JSONDecodeError('Failed to parse JSON from model response', cleaned, 0)
+
