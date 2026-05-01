@@ -22,13 +22,14 @@ PROMPT = """Return valid JSON matching this CV to the JD:
 {{
   "match_score": 0-100,
   "summary": "2 sentences",
-  "gaps": [{{"skill": "name", "severity": "critical|moderate|minor", "jd_says": "requirement", "cv_says": "null|value", "overlap_note": "reasoning", "learning": "resource URL"}}],
+  "gaps": [{{"skill": "name", "severity": "critical|moderate|minor", "jd_says": "requirement", "cv_says": "null|value", "overlap_note": "reasoning", "learning pathway": "Pathway to learn this skill (with amount of time to learn if possible.)"}}],
   "matches": [{{"skill": "name", "confidence": "strong|partial", "how": "evidence"}}]
 }}
 
 CV: {cv}
 
-JD: {jd}"""
+JD: {jd}
+If information is missing, use null values but maintain the JSON structure. Focus on the most relevant skills and gaps. If the supplied information is insufficient to determine a match score, return 0 with an appropriate summary and no matches or gaps."""
 
 
 def analyze(request):

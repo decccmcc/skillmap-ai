@@ -219,6 +219,7 @@ def parse_json_response(text):
     if raw is None:
         raise ValueError('Empty response from model')
 
+    logger.info(f"Raw model response (first 3000 chars): {raw[:3000]}")
     cleaned = raw.strip()
     if cleaned.startswith('```json'):
         cleaned = cleaned[len('```json'):].strip()
