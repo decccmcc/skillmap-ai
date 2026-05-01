@@ -1,21 +1,51 @@
+:root {
+
+  /* backgrounds */
+  --bg-base:         #100E0C;
+  --bg-card:         #171410;
+  --bg-inset:        #1C1915;
+  --bg-deep:         #231F1A;
+
+  /* borders */
+  --border-default:  #2A2520;
+  --border-mid:      #302B25;
+
+  /* text */
+  --text-primary:    #E8E0D5;
+  --text-secondary:  #8A7E72;
+  --text-muted:      #4E463E;
+
+  /* Bootstrap override */
+  --bs-body-bg: var(--bg-base);
+  --bs-body-color: var(--text-primary);
+  --bs-primary: var(--accent-green);
+  --bs-form-control-bg: var(--bg-inset);
+  --bs-border-color: var(--border-default);
+}
+
 body {
   font-family: Arial, sans-serif;
-  max-width: 900px;
   margin: 2rem auto;
   padding: 0 1rem;
   line-height: 1.45;
+}
+
+.container {
+border-color: red !important;
 }
 
 form div {
   margin-bottom: 1rem;
 }
 
-input[type="text"],
-textarea {
+form input[type="text"],
+form textarea {
   width: 100%;
   box-sizing: border-box;
   font: inherit;
   padding: 0.5rem;
+  background-color: var(--bg-inset) !important;
+  border: 1px solid var(--border-default) !important;
 }
 
 button {

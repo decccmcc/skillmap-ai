@@ -3,21 +3,27 @@
 {% block title %}Gap Analyzer{% endblock %}
 
 {% block content %}
-  <h1>CV vs JD Gap Analysis</h1>
-  <form method="post">
-    {% csrf_token %}
-    <div>
-      <label for="job_title">Job title</label><br>
-      <input id="job_title" name="job_title" type="text">
+  <section class="container mt-5">
+    <div class="row justify-content-center">
+      <div class="col-12 col-md-10 col-lg-8  border rounded p-4">
+        <h1 class="display-4 text-center">CV vs JD Gap Analysis</h1>
+        <form method="post">
+      {% csrf_token %}
+      <div>
+        <label for="job_title">Job title</label><br>
+        <input id="job_title" class="form-control" name="job_title" type="text">
+      </div>
+      <div>
+        <label for="cv_text">CV text</label><br>
+        <textarea id="cv_text" class="form-control" name="cv_text" rows="12" required></textarea>
+      </div>
+      <div>
+        <label for="jd_text">Job description text</label><br>
+        <textarea id="jd_text" class="form-control" name="jd_text" rows="12" required></textarea>
+      </div>
+      <button type="submit" class="btn btn-primary">Analyze</button>
+        </form>
+      </div>
     </div>
-    <div>
-      <label for="cv_text">CV text</label><br>
-      <textarea id="cv_text" name="cv_text" rows="12" required></textarea>
-    </div>
-    <div>
-      <label for="jd_text">Job description text</label><br>
-      <textarea id="jd_text" name="jd_text" rows="12" required></textarea>
-    </div>
-    <button type="submit">Analyze</button>
-  </form>
+  </section>
 {% endblock %}
