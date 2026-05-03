@@ -18,20 +18,110 @@
   /* Bootstrap override */
   --bs-body-bg: var(--bg-base);
   --bs-body-color: var(--text-primary);
-  --bs-primary: var(--accent-green);
-  --bs-form-control-bg: var(--bg-inset);
+  --bs-primary: #1D9E75;
+  --bs-secondary: #8A7E72;
+  --bs-success: #1D9E75;
+  --bs-danger: #E06060;
+  --bs-warning: #E6B35C;
   --bs-border-color: var(--border-default);
 }
 
-body {
+html, body {
+  min-height: 100vh;
+  background: var(--bg-base);
+  color: var(--text-primary);
   font-family: Arial, sans-serif;
-  margin: 2rem auto;
-  padding: 0 1rem;
-  line-height: 1.45;
+  font-size: 15px;
+  margin: 0;
 }
 
-.container {
-border-color: red !important;
+.page-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-default) !important;
+}
+
+.text-secondary,
+.text-muted,
+.small {
+  color: var(--text-secondary) !important;
+}
+
+.text-bg-dark {
+  background-color: var(--bg-deep) !important;
+}
+
+.text-bg-success,
+.text-bg-success-subtle {
+  background-color: rgba(29, 158, 117, 0.15) !important;
+  color: var(--text-primary) !important;
+}
+
+.text-bg-secondary-subtle {
+  background-color: rgba(138, 126, 114, 0.15) !important;
+  color: var(--text-primary) !important;
+}
+
+.bg-body-tertiary {
+  background-color: var(--bg-inset) !important;
+}
+
+.result-accordion .accordion-item {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-default);
+}
+
+.result-accordion .accordion-item + .accordion-item {
+  margin-top: 1rem;
+}
+
+.result-accordion .accordion-button {
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  box-shadow: none;
+}
+
+.result-accordion .accordion-button:not(.collapsed) {
+  background: var(--bg-deep);
+  color: var(--text-primary);
+}
+
+.result-accordion .accordion-button::after {
+  filter: invert(1) opacity(0.7);
+}
+
+.result-accordion .accordion-body {
+  background: var(--bg-inset);
+}
+
+.form-label {
+  color: var(--text-primary);
+}
+
+.form-control,
+.form-control:focus {
+  background-color: var(--bg-inset) !important;
+  color: var(--text-primary) !important;
+  border-color: var(--border-default) !important;
+  box-shadow: none !important;
+}
+
+.form-control::placeholder {
+  color: var(--text-muted);
+}
+
+.btn-primary {
+  background-color: var(--bs-primary);
+  border-color: var(--bs-primary);
+}
+
+.btn-outline-primary {
+  color: var(--bs-primary);
+  border-color: var(--bs-primary);
+}
+
+.btn-outline-primary:hover {
+  background-color: var(--bs-primary);
+  border-color: var(--bs-primary);
 }
 
 form div {
@@ -44,11 +134,4 @@ form textarea {
   box-sizing: border-box;
   font: inherit;
   padding: 0.5rem;
-  background-color: var(--bg-inset) !important;
-  border: 1px solid var(--border-default) !important;
-}
-
-button {
-  padding: 0.5rem 1rem;
-  cursor: pointer;
 }
