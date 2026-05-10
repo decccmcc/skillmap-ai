@@ -1,8 +1,13 @@
 from django.db import models
+from django.contrib.auth import get_user_model
+
+
+User = get_user_model()
 
 
 class GapAnalysis(models.Model):
     STATUS = [('pending', 'Pending'), ('complete', 'Complete'), ('failed', 'Failed')]
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='analyses', null=True, blank=True)
     cv_text = models.TextField()
     jd_text = models.TextField()
     job_title = models.CharField(max_length=200, blank=True)

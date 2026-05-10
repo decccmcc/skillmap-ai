@@ -1,6 +1,7 @@
 import json
 import os
 
+from django.contrib.auth.decorators import login_required
 from django.shortcuts import get_object_or_404, redirect, render
 from dotenv import load_dotenv
 from google import genai
@@ -32,6 +33,7 @@ JD: {jd}
 If information is missing, use null values but maintain the JSON structure. Focus on the most relevant skills and gaps. If the supplied information is insufficient to determine a match score, return 0 with an appropriate summary and no matches or gaps."""
 
 
+@login_required
 def analyze(request):
     if request.method == 'POST':
         cv = request.POST.get('cv_text', '')
@@ -39,6 +41,7 @@ def analyze(request):
         title = request.POST.get('job_title', '')
 
         obj = GapAnalysis.objects.create(
+            user=request.user,
             cv_text=cv,
             jd_text=jd,
             job_title=title,
@@ -93,6 +96,7 @@ def analyze(request):
     return render(request, 'analyzer/analyze.html')
 
 
+@login_required
 def results(request, pk):
-    obj = get_object_or_404(GapAnalysis, pk=pk)
+    obj = get_object_or_404(GapAnalysis, pk=pk, user=request.user)
     return render(request, 'analyzer/results.html', {'analysis': obj})
