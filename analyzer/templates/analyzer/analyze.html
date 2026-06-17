@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block title %}Gap Analyzer{% endblock %}
+
+{% block content %}
+  <section class="container py-5">
+    <div class="row justify-content-center">
+      <div class="col-12 col-xl-10">
+        <div class="card border-0 shadow-sm page-card">
+          <div class="card-body p-4 p-md-5">
+            <div class="mb-4 text-center text-md-start">
+              <span class="badge rounded-pill text-bg-success-subtle text-success-emphasis mb-3">CV vs JD Analyzer</span>
+              <h1 class="display-6 mb-2">Run a quick gap analysis</h1>
+              <p class="text-secondary mb-0">Paste a CV and job description to compare skills, highlight gaps, and surface matches.</p>
+            </div>
+
+            <form method="post" class="row g-4">
+              {% csrf_token %}
+              <div class="col-12">
+                <label for="job_title" class="form-label fw-semibold">Job title</label>
+                <input id="job_title" class="form-control form-control-lg" name="job_title" type="text" placeholder="e.g. Junior Data Analyst">
+              </div>
+
+              <div class="col-12">
+                <label for="cv_text" class="form-label fw-semibold">CV text</label>
+                <textarea id="cv_text" class="form-control" name="cv_text" rows="10" required placeholder="Paste your CV here"></textarea>
+              </div>
+
+              <div class="col-12">
+                <label for="jd_text" class="form-label fw-semibold">Job description text</label>
+                <textarea id="jd_text" class="form-control" name="jd_text" rows="10" required placeholder="Paste the job description here"></textarea>
+              </div>
+
+              <div class="col-12 d-flex justify-content-end">
+                <button type="submit" class="btn btn-primary btn-lg px-4">Analyze</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+{% endblock %}
