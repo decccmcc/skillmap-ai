@@ -1,36 +1,32 @@
 :root {
+  --bg-base: #0F1416;
+  --bg-card: #20262D;
+  --bg-inset: #262D35;
+  --bg-deep: #313943;
 
-  /* backgrounds */
-  --bg-base:         #100E0C;
-  --bg-card:         #171410;
-  --bg-inset:        #1C1915;
-  --bg-deep:         #231F1A;
+  --border-default: #36424D;
+  --border-mid: #44515C;
 
-  /* borders */
-  --border-default:  #2A2520;
-  --border-mid:      #302B25;
+  --text-primary: #E8EEF2;
+  --text-secondary: #A7B3BB;
+  --text-muted: #7D8A93;
 
-  /* text */
-  --text-primary:    #E8E0D5;
-  --text-secondary:  #8A7E72;
-  --text-muted:      #4E463E;
-
-  /* Bootstrap override */
   --bs-body-bg: var(--bg-base);
   --bs-body-color: var(--text-primary);
-  --bs-primary: #1D9E75;
-  --bs-secondary: #8A7E72;
-  --bs-success: #1D9E75;
-  --bs-danger: #E06060;
-  --bs-warning: #E6B35C;
+  --bs-primary: #14B8A6;
+  --bs-secondary: #64748B;
+  --bs-success: #22C55E;
+  --bs-danger: #FB7185;
+  --bs-warning: #F59E0B;
   --bs-border-color: var(--border-default);
 }
 
-html, body {
+html,
+body {
   min-height: 100vh;
-  background: var(--bg-base);
+  background: linear-gradient(180deg, var(--bg-base) 0%, var(--bg-deep) 65%);
   color: var(--text-primary);
-  font-family: Arial, sans-serif;
+  font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
   font-size: 15px;
   margin: 0;
 }
@@ -38,6 +34,17 @@ html, body {
 .page-card {
   background: var(--bg-card);
   border: 1px solid var(--border-default) !important;
+  color: var(--text-primary);
+  box-shadow: 0 18px 40px rgba(2, 10, 14, 0.20);
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active {
+  -webkit-box-shadow: 0 0 0 30px var(--bg-inset) inset !important;
+  -webkit-text-fill-color: var(--text-primary) !important;
+  transition: background-color 5000s ease-in-out 0s;
 }
 
 .text-secondary,
@@ -52,17 +59,17 @@ html, body {
 
 .text-bg-success,
 .text-bg-success-subtle {
-  background-color: rgba(29, 158, 117, 0.15) !important;
+  background-color: rgba(86, 153, 118, 0.20) !important;
   color: var(--text-primary) !important;
 }
 
 .text-bg-secondary-subtle {
-  background-color: rgba(138, 126, 114, 0.15) !important;
+  background-color: rgba(164, 171, 176, 0.16) !important;
   color: var(--text-primary) !important;
 }
 
 .bg-body-tertiary {
-  background-color: var(--bg-inset) !important;
+  background: var(--bg-inset) !important;
 }
 
 .result-accordion .accordion-item {
@@ -86,11 +93,12 @@ html, body {
 }
 
 .result-accordion .accordion-button::after {
-  filter: invert(1) opacity(0.7);
+  filter: invert(1) opacity(0.88);
 }
 
 .result-accordion .accordion-body {
   background: var(--bg-inset);
+  color: var(--text-primary);
 }
 
 .form-label {
@@ -99,10 +107,15 @@ html, body {
 
 .form-control,
 .form-control:focus {
-  background-color: var(--bg-inset) !important;
+  background: var(--bg-inset) !important;
   color: var(--text-primary) !important;
   border-color: var(--border-default) !important;
   box-shadow: none !important;
+}
+
+.form-control:focus {
+  border-color: var(--bs-primary) !important;
+  box-shadow: 0 0 0 0.2rem rgba(20, 184, 166, 0.12) !important;
 }
 
 .form-control::placeholder {
@@ -112,6 +125,16 @@ html, body {
 .btn-primary {
   background-color: var(--bs-primary);
   border-color: var(--bs-primary);
+  color: #062523;
+  box-shadow: 0 0.35rem 0.9rem rgba(20, 184, 166, 0.14);
+}
+
+.btn-primary:hover,
+.btn-primary:focus,
+.btn-primary:active {
+  background-color: #0FBDB0;
+  border-color: #0FBDB0;
+  color: #031615;
 }
 
 .btn-outline-primary {
@@ -122,6 +145,32 @@ html, body {
 .btn-outline-primary:hover {
   background-color: var(--bs-primary);
   border-color: var(--bs-primary);
+  color: #031615;
+}
+
+.btn-secondary {
+  background: var(--bg-deep);
+  border-color: var(--border-mid);
+  color: var(--text-primary);
+}
+
+.btn-secondary:hover,
+.btn-secondary:focus,
+.btn-secondary:active {
+  background: var(--bg-inset);
+  border-color: var(--border-mid);
+  color: var(--text-primary);
+}
+
+.btn-outline-secondary {
+  color: var(--text-secondary);
+  border-color: var(--border-mid);
+}
+
+.btn-outline-secondary:hover {
+  background: var(--bg-deep);
+  border-color: var(--border-mid);
+  color: var(--text-primary);
 }
 
 form div {
