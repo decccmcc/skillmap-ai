@@ -23,7 +23,7 @@ PROMPT = """Return valid JSON matching this CV to the JD:
 {{
   "match_score": 0-100,
   "summary": "2 sentences",
-  "gaps": [{{"skill": "name", "severity": "critical|moderate|minor", "jd_says": "requirement", "cv_says": "null|value", "overlap_note": "reasoning", "learning pathway": "Pathway to learn this skill (with amount of time to learn if possible.)"}}],
+  "gaps": [{{"skill": "name", "severity": "critical|moderate|minor", "jd_says": "requirement", "cv_says": "null|value", "overlap_note": "reasoning", "learning_pathway": "Pathway to learn this skill (with amount of time to learn if possible.)"}}],
   "matches": [{{"skill": "name", "confidence": "strong|partial", "how": "evidence"}}]
 }}
 
@@ -83,8 +83,14 @@ def analyze(request):
                 return redirect('results', pk=obj.pk)
 
             obj.result = data
-            obj.match_score = data.get('match_score')
-            obj.status = 'complete'
+            obj.status = 'completed'
+            match_score = data.get("match_score")
+            try:
+                score = int(match_score)
+                obj.match_score = score if 0 <= score <= 100 else None
+            except (TypeError, ValueError):
+                obj.match_score = None
+
         except Exception as e:
             obj.status = 'failed'
             obj.result = {'error': str(e)}
