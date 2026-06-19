@@ -30,7 +30,13 @@ SECRET_KEY = os.getenv('SECRET_KEY')
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DEBUG') == 'True'
 
-ALLOWED_HOSTS = ['skillmap-ai-production.up.railway.app', '127.0.0.1']
+ALLOWED_HOSTS = [
+    'skillmap-ai-production.up.railway.app', '127.0.0.1',
+]
+
+CSRF_TRUSTED_ORIGINS = [
+    'https://skillmap-ai-production.up.railway.app',
+]
 
 
 # Application definition
