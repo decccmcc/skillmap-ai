@@ -83,7 +83,7 @@ def analyze(request):
                 return redirect('results', pk=obj.pk)
 
             obj.result = data
-            obj.status = 'completed'
+            obj.status = 'complete'
             match_score = data.get("match_score")
             try:
                 score = int(match_score)
