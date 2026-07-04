@@ -173,6 +173,22 @@ input:-webkit-autofill:active {
   color: var(--text-primary);
 }
 
+.list-group-item {
+  background-color: transparent;
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}
+
+.list-group-item-action {
+  color: var(--text-primary);
+}
+
+.list-group-item-action:hover,
+.list-group-item-action:focus {
+  background-color: var(--bg-inset);
+  color: var(--text-primary) !important;
+}
+
 form div {
   margin-bottom: 1rem;
 }

@@ -132,3 +132,9 @@ def save_analysis(request):
 def results(request, pk):
     obj = get_object_or_404(GapAnalysis, pk=pk, user=request.user)
     return render(request, 'analyzer/results.html', {'analysis': obj})
+
+
+@login_required
+def history(request):
+    analyses = GapAnalysis.objects.filter(user=request.user).order_by('-created_at')
+    return render(request, 'analyzer/history.html', {'analyses': analyses})
