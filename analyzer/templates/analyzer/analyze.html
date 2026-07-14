@@ -31,7 +31,10 @@
                 <textarea id="jd_text" class="form-control" name="jd_text" rows="10" required placeholder="Paste the job description here"></textarea>
               </div>
 
-              <div class="col-12 d-flex justify-content-end">
+              <div class="col-12 d-flex justify-content-end align-items-center gap-3">
+                {% if not user.is_authenticated %}
+                <p class="text-secondary small mb-0"><a href="{% url 'account_login' %}">Log in</a> to save your results.</p>
+                {% endif %}
                 <button type="submit" class="btn btn-primary btn-lg px-4">Analyze</button>
               </div>
             </form>

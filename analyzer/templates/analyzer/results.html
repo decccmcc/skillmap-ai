@@ -38,6 +38,30 @@
             </div>
           </div>
 
+          {% if not analysis.pk and not analysis.result.error %}
+          <div class="mb-4">
+            {% if user.is_authenticated %}
+            <form method="post" action="{% url 'save_analysis' %}">
+              {% csrf_token %}
+              <input type="hidden" name="cv_text" value="{{ analysis.cv_text }}">
+              <input type="hidden" name="jd_text" value="{{ analysis.jd_text }}">
+              <input type="hidden" name="job_title" value="{{ analysis.job_title }}">
+              <input type="hidden" name="result_json" value="{{ analysis.result_json }}">
+              <input type="hidden" name="match_score" value="{{ analysis.match_score }}">
+              <button type="submit" class="btn btn-success">Save this analysis</button>
+            </form>
+            {% else %}
+            <p class="text-secondary small mb-0">
+              <a href="{% url 'account_login' %}">Log in</a> to save this analysis to your account.
+            </p>
+            {% endif %}
+          </div>
+          {% elif analysis.pk %}
+          <div class="mb-4">
+            <span class="badge text-bg-success">Saved</span>
+          </div>
+          {% endif %}
+
           {% if analysis.result.error %}
           <div class="alert alert-danger mb-4" role="alert">
             <h2 class="h5 mb-2">Error</h2>

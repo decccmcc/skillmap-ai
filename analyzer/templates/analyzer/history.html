@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+
+{% block title %}Analysis History{% endblock %}
+
+{% block content %}
+<section class="container py-5">
+  <div class="row justify-content-center">
+    <div class="col-12 col-xl-10">
+      <div class="card border-0 shadow-sm page-card">
+        <div class="card-body p-4 p-md-5">
+          <div class="mb-4 text-center text-md-start">
+            <span class="badge rounded-pill text-bg-secondary-subtle text-secondary-emphasis mb-3">History</span>
+            <h1 class="display-6 mb-2">Your saved analyses</h1>
+            <p class="text-secondary mb-0">All analyses you have saved to your account.</p>
+          </div>
+
+          {% if analyses %}
+          <div class="list-group list-group-flush">
+            {% for analysis in analyses %}
+            <a href="{% url 'results' pk=analysis.pk %}" class="list-group-item list-group-item-action bg-transparent px-0 py-3">
+              <div class="d-flex justify-content-between align-items-start gap-3">
+                <div>
+                  <div class="fw-semibold mb-1">{{ analysis.job_title|default:"Untitled analysis" }}</div>
+                  <div class="text-secondary small">{{ analysis.created_at|date:"d M Y, H:i" }}</div>
+                </div>
+                <div class="d-flex align-items-center gap-2 flex-shrink-0">
+                  {% if analysis.match_score is not None %}
+                  <span class="badge text-bg-dark">{{ analysis.match_score }}% match</span>
+                  {% endif %}
+                  {% if analysis.status == 'complete' %}
+                  <span class="badge text-bg-success">Complete</span>
+                  {% elif analysis.status == 'failed' %}
+                  <span class="badge text-bg-danger">Failed</span>
+                  {% else %}
+                  <span class="badge text-bg-secondary">{{ analysis.status }}</span>
+                  {% endif %}
+                </div>
+              </div>
+            </a>
+            {% endfor %}
+          </div>
+          {% else %}
+          <p class="text-secondary">No analyses saved yet. <a href="{% url 'analyze' %}">Run your first one.</a></p>
+          {% endif %}
+
+          <div class="mt-4 text-center text-md-start">
+            <a href="{% url 'analyze' %}" class="btn btn-outline-primary">Run a new analysis</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}
