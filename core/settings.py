@@ -31,11 +31,11 @@ SECRET_KEY = os.getenv('SECRET_KEY')
 DEBUG = os.getenv('DEBUG') == 'True'
 
 ALLOWED_HOSTS = [
-    'skillmap-ai-production.up.railway.app', '127.0.0.1',
+    'https://skillmap-3ee252d686b4.herokuapp.com/', '127.0.0.1',
 ]
 
 CSRF_TRUSTED_ORIGINS = [
-    'https://skillmap-ai-production.up.railway.app',
+    'https://skillmap-3ee252d686b4.herokuapp.com/',
 ]
 
 
