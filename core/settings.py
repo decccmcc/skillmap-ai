@@ -31,11 +31,11 @@ SECRET_KEY = os.getenv('SECRET_KEY')
 DEBUG = os.getenv('DEBUG') == 'True'
 
 ALLOWED_HOSTS = [
-    'https://skillmap-3ee252d686b4.herokuapp.com/', '127.0.0.1',
+    'skillmap-3ee252d686b4.herokuapp.com', '127.0.0.1',
 ]
 
 CSRF_TRUSTED_ORIGINS = [
-    'https://skillmap-3ee252d686b4.herokuapp.com/',
+    'https://skillmap-3ee252d686b4.herokuapp.com',
 ]
 
 
