@@ -200,3 +200,35 @@ form textarea {
   font: inherit;
   padding: 0.5rem;
 }
+
+.summary-text {
+  text-align: left;
+  font-size: 1.1rem;
+  line-height: 1.5rem;
+  color: var(--text-secondary);
+}
+
+.container.page-wide {
+  max-width: 1320px;
+  padding: 0 2rem;
+}
+
+@media (min-width: 992px) {
+  summary-text {
+    text-align: justify;
+  }
+}
+
+@media (min-width: 1400px) {
+  .container.page-wide {
+    max-width: 1600px;
+  }
+}
+
+@media (min-width: 1800px) {
+  .container.page-wide {
+    max-width: 1900px;
+  }
+}
+
+
