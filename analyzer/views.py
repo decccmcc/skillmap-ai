@@ -43,7 +43,7 @@ def analyze(request):
             jd_summary = extract_jd_summary(jd)
 
             response = groq_client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
+                model="openai/gpt-oss-120b",
                 messages=[{"role": "user", "content": PROMPT.format(cv=cv_summary, jd=jd_summary)}]
             )
 
