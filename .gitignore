@@ -5,5 +5,5 @@ __pycache__/
 *.pyc
 db.sqlite3
 tempfiles/
-test_*.py
+check_*.py
 /staticfiles/

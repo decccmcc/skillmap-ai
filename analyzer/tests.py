@@ -1,6 +1,7 @@
 import json
 from unittest.mock import patch
 
+from django.contrib.auth.models import User
 from django.test import TestCase
 from django.urls import reverse
 
@@ -155,12 +156,95 @@ class AnalyzeViewTests(TestCase):
                         'cv_text': sample['cv_text'],
                         'jd_text': sample['jd_text'],
                     },
+                    follow=True,
                 )
 
-            self.assertEqual(response.status_code, 302)
+            self.assertRedirects(response, reverse('analyze_results'))
 
-            obj = GapAnalysis.objects.latest('id')
-            self.assertEqual(obj.job_title, sample['job_title'])
-            self.assertEqual(obj.status, 'complete')
-            self.assertEqual(obj.match_score, sample['expected_score'])
-            self.assertIn('summary', obj.result)
+            analysis = response.context['analysis']
+            self.assertEqual(analysis.job_title, sample['job_title'])
+            self.assertEqual(analysis.status, 'complete')
+            self.assertEqual(analysis.match_score, sample['expected_score'])
+            self.assertEqual(analysis.cv_text, sample['cv_text'])
+            self.assertEqual(analysis.jd_text, sample['jd_text'])
+            self.assertIn('summary', analysis.result)
+
+    def test_analyze_results_redirects_when_session_is_empty(self):
+        response = self.client.get(reverse('analyze_results'))
+        self.assertRedirects(response, reverse('analyze'))
+
+    def test_refresh_of_results_page_does_not_call_llm_again(self):
+        sample = SAMPLE_ANALYSES[0]
+        fake_text = _fake_json_result(sample['expected_score'], sample['name'])
+        fake_client = _FakeGroqClient(fake_text)
+
+        with patch('analyzer.views.groq_client', fake_client) as mock_client, \
+                patch.object(mock_client.chat.completions, 'create', wraps=mock_client.chat.completions.create) as create_spy:
+            self.client.post(
+                reverse('analyze'),
+                {
+                    'job_title': sample['job_title'],
+                    'cv_text': sample['cv_text'],
+                    'jd_text': sample['jd_text'],
+                },
+            )
+            self.client.get(reverse('analyze_results'))
+            self.client.get(reverse('analyze_results'))
+
+        self.assertEqual(create_spy.call_count, 1)
+
+    def test_malformed_llm_response_still_reaches_results_via_session(self):
+        with patch('analyzer.views.groq_client', _FakeGroqClient('not valid json')):
+            response = self.client.post(
+                reverse('analyze'),
+                {
+                    'job_title': 'Broken JSON case',
+                    'cv_text': 'cv',
+                    'jd_text': 'jd',
+                },
+                follow=True,
+            )
+
+        self.assertRedirects(response, reverse('analyze_results'))
+        analysis = response.context['analysis']
+        self.assertEqual(analysis.status, 'failed')
+        self.assertEqual(analysis.result['error'], 'json_decode_error')
+        self.assertFalse(GapAnalysis.objects.exists())
+
+
+class SaveAnalysisViewTests(TestCase):
+    def test_save_persists_the_session_backed_result_for_logged_in_user(self):
+        user = User.objects.create_user(username='tester', password='pw12345')
+        self.client.force_login(user)
+
+        sample = SAMPLE_ANALYSES[0]
+        fake_text = _fake_json_result(sample['expected_score'], sample['name'])
+        with patch('analyzer.views.groq_client', _FakeGroqClient(fake_text)):
+            self.client.post(
+                reverse('analyze'),
+                {
+                    'job_title': sample['job_title'],
+                    'cv_text': sample['cv_text'],
+                    'jd_text': sample['jd_text'],
+                },
+            )
+
+        session_analysis = self.client.session['analysis']
+
+        response = self.client.post(
+            reverse('save_analysis'),
+            {
+                'job_title': session_analysis['job_title'],
+                'cv_text': session_analysis['cv_text'],
+                'jd_text': session_analysis['jd_text'],
+                'result_json': json.dumps(session_analysis['result']),
+                'match_score': session_analysis['match_score'],
+            },
+        )
+
+        obj = GapAnalysis.objects.latest('id')
+        self.assertRedirects(response, reverse('results', kwargs={'pk': obj.pk}))
+        self.assertEqual(obj.user, user)
+        self.assertEqual(obj.cv_text, sample['cv_text'])
+        self.assertEqual(obj.jd_text, sample['jd_text'])
+        self.assertEqual(obj.match_score, sample['expected_score'])

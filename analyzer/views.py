@@ -43,7 +43,7 @@ def analyze(request):
             jd_summary = extract_jd_summary(jd)
 
             response = groq_client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
+                model="openai/gpt-oss-120b",
                 messages=[{"role": "user", "content": PROMPT.format(cv=cv_summary, jd=jd_summary)}]
             )
 
@@ -60,7 +60,6 @@ def analyze(request):
                     result={'error': 'json_decode_error', 'message': str(jde), 'raw': raw},
                     match_score=None, result_json='', cv_text=cv, jd_text=jd,
                 )
-                return render(request, 'analyzer/results.html', {'analysis': analysis})
             except ValueError as ve:
                 raw = getattr(response, 'text', None) or getattr(response, 'content', None) or ''
                 analysis = SimpleNamespace(
@@ -68,20 +67,19 @@ def analyze(request):
                     result={'error': 'empty_response', 'message': str(ve), 'raw': raw},
                     match_score=None, result_json='', cv_text=cv, jd_text=jd,
                 )
-                return render(request, 'analyzer/results.html', {'analysis': analysis})
+            else:
+                match_score = data.get("match_score")
+                try:
+                    score = int(match_score)
+                    score = score if 0 <= score <= 100 else None
+                except (TypeError, ValueError):
+                    score = None
 
-            match_score = data.get("match_score")
-            try:
-                score = int(match_score)
-                score = score if 0 <= score <= 100 else None
-            except (TypeError, ValueError):
-                score = None
-
-            analysis = SimpleNamespace(
-                pk=None, job_title=title, status='complete',
-                result=data, match_score=score,
-                result_json=json.dumps(data), cv_text=cv, jd_text=jd,
-            )
+                analysis = SimpleNamespace(
+                    pk=None, job_title=title, status='complete',
+                    result=data, match_score=score,
+                    result_json=json.dumps(data), cv_text=cv, jd_text=jd,
+                )
 
         except Exception as e:
             analysis = SimpleNamespace(
@@ -90,11 +88,40 @@ def analyze(request):
                 match_score=None, result_json='', cv_text=cv, jd_text=jd,
             )
 
-        return render(request, 'analyzer/results.html', {'analysis': analysis})
+        request.session['analysis'] = {
+            'job_title': analysis.job_title,
+            'status': analysis.status,
+            'result': analysis.result,
+            'match_score': analysis.match_score,
+            'cv_text': analysis.cv_text,
+            'jd_text': analysis.jd_text,
+        }
+        return redirect('analyze_results')
 
     return render(request, 'analyzer/analyze.html')
 
 
+def analyze_results(request):
+    '''
+    Display the results of the analysis stored in the session.'''
+    analysis_data = request.session.get('analysis')
+    if not analysis_data:
+        return redirect('analyze')
+
+    analysis = SimpleNamespace(
+        pk=None,
+        job_title=analysis_data.get('job_title'),
+        status=analysis_data.get('status'),
+        result=analysis_data.get('result'),
+        match_score=analysis_data.get('match_score'),
+        result_json=json.dumps(analysis_data.get('result', {})),
+        cv_text=analysis_data.get('cv_text', ''),
+        jd_text=analysis_data.get('jd_text', ''),
+    )
+
+    return render(request, 'analyzer/results.html', {'analysis': analysis})
+
+    
 @login_required
 def save_analysis(request):
     if request.method == 'POST':
