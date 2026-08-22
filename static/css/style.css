@@ -214,7 +214,7 @@ form textarea {
 }
 
 @media (min-width: 992px) {
-  summary-text {
+  .summary-text {
     text-align: justify;
   }
 }
