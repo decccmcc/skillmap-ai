@@ -49,7 +49,8 @@ def analyze(request):
                     'error': 'input_too_long',
                     'message': f'CV and job description text must each be under {MAX_INPUT_CHARS:,} characters.',
                 },
-                match_score=None, result_json='', cv_text=cv, jd_text=jd,
+                match_score=None, result_json='',
+                cv_text=cv[:MAX_INPUT_CHARS], jd_text=jd[:MAX_INPUT_CHARS],
             )
         else:
             try:
@@ -105,6 +106,9 @@ def analyze(request):
                     match_score=None, result_json='', cv_text=cv, jd_text=jd,
                 )
 
+        if not request.session.session_key:
+            request.session.save()
+
         token = secrets.token_urlsafe(6)
         cache.set(f'analysis:{token}', {
             'job_title': analysis.job_title,
@@ -113,6 +117,7 @@ def analyze(request):
             'match_score': analysis.match_score,
             'cv_text': analysis.cv_text,
             'jd_text': analysis.jd_text,
+            'owner_session_key': request.session.session_key,
         }, timeout=ANALYSIS_CACHE_TIMEOUT)
         return redirect('analyze_results', token=token)
 
@@ -121,9 +126,10 @@ def analyze(request):
 
 def analyze_results(request, token):
     '''
-    Display the results of the analysis cached under this token.'''
+    Display the results of the analysis cached under this token, only if this
+    browser's session is the one that created it.'''
     analysis_data = cache.get(f'analysis:{token}')
-    if not analysis_data:
+    if not analysis_data or analysis_data.get('owner_session_key') != request.session.session_key:
         return redirect('analyze')
 
     analysis = SimpleNamespace(

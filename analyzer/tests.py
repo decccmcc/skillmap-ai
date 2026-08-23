@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core.cache import cache
-from django.test import TestCase
+from django.test import Client, TestCase
 from django.urls import reverse
 
 from .models import GapAnalysis
@@ -176,8 +176,25 @@ class AnalyzeViewTests(TestCase):
             self.assertEqual(analysis.jd_text, sample['jd_text'])
             self.assertIn('summary', analysis.result)
 
-    def test_analyze_results_redirects_when_session_is_empty(self):
+    def test_analyze_results_redirects_when_cache_is_empty(self):
         response = self.client.get(reverse('analyze_results', kwargs={'token': 'does-not-exist'}))
+        self.assertRedirects(response, reverse('analyze'))
+
+    def test_results_page_is_not_viewable_from_a_different_browser_session(self):
+        sample = SAMPLE_ANALYSES[0]
+        fake_text = _fake_json_result(sample['expected_score'], sample['name'])
+        with patch('analyzer.views.groq_client', _FakeGroqClient(fake_text)):
+            post_response = self.client.post(
+                reverse('analyze'),
+                {
+                    'job_title': sample['job_title'],
+                    'cv_text': sample['cv_text'],
+                    'jd_text': sample['jd_text'],
+                },
+            )
+
+        other_browser = Client()
+        response = other_browser.get(post_response.url)
         self.assertRedirects(response, reverse('analyze'))
 
     def test_refresh_of_results_page_does_not_call_llm_again(self):
@@ -238,6 +255,7 @@ class AnalyzeViewTests(TestCase):
         analysis = response.context['analysis']
         self.assertEqual(analysis.status, 'failed')
         self.assertEqual(analysis.result['error'], 'input_too_long')
+        self.assertEqual(len(analysis.cv_text), MAX_INPUT_CHARS)
 
     def test_concurrent_submissions_do_not_overwrite_each_other(self):
         sample_a, sample_b = SAMPLE_ANALYSES[0], SAMPLE_ANALYSES[1]

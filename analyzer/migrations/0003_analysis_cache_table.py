@@ -3,11 +3,18 @@ from django.db import migrations
 
 
 def create_cache_table(apps, schema_editor):
-    call_command('createcachetable', 'analysis_cache')
+    call_command(
+        'createcachetable',
+        'analysis_cache',
+        database=schema_editor.connection.alias,
+        verbosity=0,
+    )
 
 
 def drop_cache_table(apps, schema_editor):
-    schema_editor.execute('DROP TABLE IF EXISTS analysis_cache')
+    schema_editor.execute(
+        f'DROP TABLE IF EXISTS {schema_editor.quote_name("analysis_cache")}'
+    )
 
 
 class Migration(migrations.Migration):
