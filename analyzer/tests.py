@@ -2,7 +2,8 @@ import json
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.core.cache import cache
+from django.test import Client, TestCase
 from django.urls import reverse
 
 from .models import GapAnalysis
@@ -115,6 +116,11 @@ class _FakeGroqClient:
         self.chat = type('obj', (object,), {'completions': self._Completions(text)})()
 
 
+def _token_from_redirect_url(url):
+    """Pull the token out of a '/result/<token>/' redirect location."""
+    return url.rstrip('/').rsplit('/', 1)[-1]
+
+
 def _fake_json_result(score, label):
     return json.dumps(
         {
@@ -159,7 +165,8 @@ class AnalyzeViewTests(TestCase):
                     follow=True,
                 )
 
-            self.assertRedirects(response, reverse('analyze_results'))
+            self.assertEqual(response.redirect_chain[0][1], 302)
+            self.assertTrue(response.redirect_chain[0][0].startswith('/result/'))
 
             analysis = response.context['analysis']
             self.assertEqual(analysis.job_title, sample['job_title'])
@@ -169,8 +176,25 @@ class AnalyzeViewTests(TestCase):
             self.assertEqual(analysis.jd_text, sample['jd_text'])
             self.assertIn('summary', analysis.result)
 
-    def test_analyze_results_redirects_when_session_is_empty(self):
-        response = self.client.get(reverse('analyze_results'))
+    def test_analyze_results_redirects_when_cache_is_empty(self):
+        response = self.client.get(reverse('analyze_results', kwargs={'token': 'does-not-exist'}))
+        self.assertRedirects(response, reverse('analyze'))
+
+    def test_results_page_is_not_viewable_from_a_different_browser_session(self):
+        sample = SAMPLE_ANALYSES[0]
+        fake_text = _fake_json_result(sample['expected_score'], sample['name'])
+        with patch('analyzer.views.groq_client', _FakeGroqClient(fake_text)):
+            post_response = self.client.post(
+                reverse('analyze'),
+                {
+                    'job_title': sample['job_title'],
+                    'cv_text': sample['cv_text'],
+                    'jd_text': sample['jd_text'],
+                },
+            )
+
+        other_browser = Client()
+        response = other_browser.get(post_response.url)
         self.assertRedirects(response, reverse('analyze'))
 
     def test_refresh_of_results_page_does_not_call_llm_again(self):
@@ -180,7 +204,7 @@ class AnalyzeViewTests(TestCase):
 
         with patch('analyzer.views.groq_client', fake_client) as mock_client, \
                 patch.object(mock_client.chat.completions, 'create', wraps=mock_client.chat.completions.create) as create_spy:
-            self.client.post(
+            post_response = self.client.post(
                 reverse('analyze'),
                 {
                     'job_title': sample['job_title'],
@@ -188,12 +212,13 @@ class AnalyzeViewTests(TestCase):
                     'jd_text': sample['jd_text'],
                 },
             )
-            self.client.get(reverse('analyze_results'))
-            self.client.get(reverse('analyze_results'))
+            results_url = post_response.url
+            self.client.get(results_url)
+            self.client.get(results_url)
 
         self.assertEqual(create_spy.call_count, 1)
 
-    def test_malformed_llm_response_still_reaches_results_via_session(self):
+    def test_malformed_llm_response_still_reaches_results_via_cache(self):
         with patch('analyzer.views.groq_client', _FakeGroqClient('not valid json')):
             response = self.client.post(
                 reverse('analyze'),
@@ -205,22 +230,76 @@ class AnalyzeViewTests(TestCase):
                 follow=True,
             )
 
-        self.assertRedirects(response, reverse('analyze_results'))
+        self.assertEqual(response.redirect_chain[0][1], 302)
         analysis = response.context['analysis']
         self.assertEqual(analysis.status, 'failed')
         self.assertEqual(analysis.result['error'], 'json_decode_error')
         self.assertFalse(GapAnalysis.objects.exists())
 
+    def test_oversized_input_is_rejected_without_calling_llm(self):
+        from analyzer.views import MAX_INPUT_CHARS
+
+        with patch('analyzer.views.groq_client', _FakeGroqClient('')) as mock_client, \
+                patch.object(mock_client.chat.completions, 'create', wraps=mock_client.chat.completions.create) as create_spy:
+            response = self.client.post(
+                reverse('analyze'),
+                {
+                    'job_title': 'Too long',
+                    'cv_text': 'x' * (MAX_INPUT_CHARS + 1),
+                    'jd_text': 'jd',
+                },
+                follow=True,
+            )
+
+        self.assertEqual(create_spy.call_count, 0)
+        analysis = response.context['analysis']
+        self.assertEqual(analysis.status, 'failed')
+        self.assertEqual(analysis.result['error'], 'input_too_long')
+        self.assertEqual(len(analysis.cv_text), MAX_INPUT_CHARS)
+
+    def test_concurrent_submissions_do_not_overwrite_each_other(self):
+        sample_a, sample_b = SAMPLE_ANALYSES[0], SAMPLE_ANALYSES[1]
+
+        with patch('analyzer.views.groq_client', _FakeGroqClient(_fake_json_result(sample_a['expected_score'], sample_a['name']))):
+            response_a = self.client.post(
+                reverse('analyze'),
+                {
+                    'job_title': sample_a['job_title'],
+                    'cv_text': sample_a['cv_text'],
+                    'jd_text': sample_a['jd_text'],
+                },
+            )
+
+        with patch('analyzer.views.groq_client', _FakeGroqClient(_fake_json_result(sample_b['expected_score'], sample_b['name']))):
+            response_b = self.client.post(
+                reverse('analyze'),
+                {
+                    'job_title': sample_b['job_title'],
+                    'cv_text': sample_b['cv_text'],
+                    'jd_text': sample_b['jd_text'],
+                },
+            )
+
+        self.assertNotEqual(response_a.url, response_b.url)
+
+        page_a = self.client.get(response_a.url)
+        page_b = self.client.get(response_b.url)
+
+        self.assertEqual(page_a.context['analysis'].job_title, sample_a['job_title'])
+        self.assertEqual(page_a.context['analysis'].match_score, sample_a['expected_score'])
+        self.assertEqual(page_b.context['analysis'].job_title, sample_b['job_title'])
+        self.assertEqual(page_b.context['analysis'].match_score, sample_b['expected_score'])
+
 
 class SaveAnalysisViewTests(TestCase):
-    def test_save_persists_the_session_backed_result_for_logged_in_user(self):
+    def test_save_persists_the_cache_backed_result_for_logged_in_user(self):
         user = User.objects.create_user(username='tester', password='pw12345')
         self.client.force_login(user)
 
         sample = SAMPLE_ANALYSES[0]
         fake_text = _fake_json_result(sample['expected_score'], sample['name'])
         with patch('analyzer.views.groq_client', _FakeGroqClient(fake_text)):
-            self.client.post(
+            post_response = self.client.post(
                 reverse('analyze'),
                 {
                     'job_title': sample['job_title'],
@@ -229,16 +308,17 @@ class SaveAnalysisViewTests(TestCase):
                 },
             )
 
-        session_analysis = self.client.session['analysis']
+        token = _token_from_redirect_url(post_response.url)
+        cached_analysis = cache.get(f'analysis:{token}')
 
         response = self.client.post(
             reverse('save_analysis'),
             {
-                'job_title': session_analysis['job_title'],
-                'cv_text': session_analysis['cv_text'],
-                'jd_text': session_analysis['jd_text'],
-                'result_json': json.dumps(session_analysis['result']),
-                'match_score': session_analysis['match_score'],
+                'job_title': cached_analysis['job_title'],
+                'cv_text': cached_analysis['cv_text'],
+                'jd_text': cached_analysis['jd_text'],
+                'result_json': json.dumps(cached_analysis['result']),
+                'match_score': cached_analysis['match_score'],
             },
         )
 

@@ -106,6 +106,15 @@ if DATABASE_URL:
         ssl_require=True,
     )
 
+# Database-backed cache for temporary, unsaved analysis results (see analyzer.views).
+# Each entry expires on its own via `timeout`, independent of session lifetime.
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+        'LOCATION': 'analysis_cache',
+    }
+}
+
 
 # Password validation
 # https://docs.djangoproject.com/en/6.0/ref/settings/#auth-password-validators
