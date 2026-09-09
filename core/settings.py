@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
 from pathlib import Path
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 import os
 import dj_database_url
@@ -30,13 +31,28 @@ SECRET_KEY = os.getenv('SECRET_KEY')
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DEBUG') == 'True'
 
-ALLOWED_HOSTS = [
-    'skillmap-3ee252d686b4.herokuapp.com', '127.0.0.1',
+# Vercel sets VERCEL=1 in both the build and the function runtime.
+IS_VERCEL = os.getenv('VERCEL') == '1'
+
+# VERCEL_URL is the URL of this particular deployment and changes every time;
+# VERCEL_PROJECT_PRODUCTION_URL is the stable production domain. The '.vercel.app'
+# entry covers preview deployments, which get a fresh subdomain each push.
+VERCEL_HOSTS = [
+    host for host in (
+        os.getenv('VERCEL_URL'),
+        os.getenv('VERCEL_PROJECT_PRODUCTION_URL'),
+    ) if host
 ]
+
+ALLOWED_HOSTS = [
+    'skillmap-3ee252d686b4.herokuapp.com', '127.0.0.1', 'localhost',
+    '.vercel.app',
+] + VERCEL_HOSTS
 
 CSRF_TRUSTED_ORIGINS = [
     'https://skillmap-3ee252d686b4.herokuapp.com',
-]
+    'https://*.vercel.app',
+] + [f'https://{host}' for host in VERCEL_HOSTS]
 
 
 # Application definition
@@ -102,8 +118,17 @@ DATABASE_URL = os.getenv('DATABASE_URL')
 if DATABASE_URL:
     DATABASES['default'] = dj_database_url.parse(
         DATABASE_URL,
-        conn_max_age=600,
+        # Serverless invocations should not hold a connection open between
+        # requests: each concurrent function keeps its own, and they add up to
+        # the database's connection limit quickly.
+        conn_max_age=0 if IS_VERCEL else 600,
         ssl_require=True,
+    )
+elif IS_VERCEL:
+    raise ImproperlyConfigured(
+        'DATABASE_URL must be set when running on Vercel. The default SQLite '
+        'database cannot be used there: the filesystem is read only, and each '
+        'function instance gets its own copy of it.'
     )
 
 # Database-backed cache for temporary, unsaved analysis results (see analyzer.views).

@@ -124,11 +124,47 @@ python test_gemini.py
 - `match_score` as a numeric summary of fit
 - `created_at` for timestamping analyses
 
+## Deploying To Vercel
+
+Vercel detects the Django project and serves `core/wsgi.py` as a function, so no
+`vercel.json` is required. Two things about the environment matter:
+
+- `.python-version` pins the minor version (`3.12`), not a patch release. Pinning
+  an exact patch such as `3.12.8` fails the build with
+  `No interpreter found for Python 3.12.8`, because uv only carries the latest
+  patch of each minor in its download list.
+- Vercel's filesystem is read only and each function instance is separate, so the
+  default SQLite database cannot be used. `DATABASE_URL` must point at a hosted
+  Postgres database, and settings raise `ImproperlyConfigured` on Vercel if it is
+  missing rather than silently falling back to SQLite.
+
+Set these environment variables on the Vercel project:
+
+```env
+SECRET_KEY=your-secret-key
+GROQ_API_KEY=your-groq-api-key
+DATABASE_URL=postgresql://user:password@host:5432/dbname
+```
+
+Leave `DEBUG` unset in production. `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`
+already accept `*.vercel.app` along with the `VERCEL_URL` and
+`VERCEL_PROJECT_PRODUCTION_URL` values Vercel injects, so preview deployments
+work without further changes.
+
+Migrations do not run during a Vercel build. Apply them yourself against the same
+database before the first request:
+
+```bash
+DATABASE_URL=... python manage.py migrate
+```
+
+That also creates the `analysis_cache` table the unsaved-result cache needs.
+
 ## Notes
 
 - The app logs extraction summaries in the console when Django logging is enabled.
 - If `GROQ_API_KEY` is missing, the analysis request will fail cleanly and the results page will show the error payload.
-- `DATABASE_URL` overrides the default SQLite database when present.
+- `DATABASE_URL` overrides the default SQLite database when present, and is required on Vercel.
 
 ## License
 
