@@ -17,12 +17,15 @@ Skillmap AI is a Django application for comparing a CV against a job description
 - `dj-database-url` for optional database configuration from `DATABASE_URL`
 - Groq for the primary analysis flow
 - Google GenAI libraries are included for local experiments and test scripts
-- Bootstrap 5 for the UI
+- A hand-written stylesheet with self-hosted webfonts, no CSS framework or CDN
 
 ## Project Layout
 
 - `core/` Django project settings and URL routing
-- `analyzer/` app with models, views, helpers, templates, and static assets
+- `analyzer/` app with models, views, helpers, and templates
+- `accounts/` app with the allauth login and signup templates
+- `templates/base.html` shared page shell
+- `static/` stylesheet, enhancement script, and self-hosted fonts
 - `scripts/` standalone helper scripts for testing extraction behavior
 - `test_extraction_logging.py` local script for checking summary extraction and logging
 - `test_gemini.py` local script for checking Gemini connectivity

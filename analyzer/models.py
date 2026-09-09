@@ -17,4 +17,4 @@ class GapAnalysis(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
-        return f"{self.job_title or 'Analysis'} — {self.status}"
+        return f"{self.job_title or 'Analysis'} ({self.status})"

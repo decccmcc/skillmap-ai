@@ -1,46 +1,73 @@
 {% extends "base.html" %}
 
-{% block title %}Gap Analyzer{% endblock %}
+{% block title %}Gap analysis{% endblock %}
 
 {% block content %}
-  <section class="container page-wide py-5">
-    <div class="row justify-content-center">
-      <div class="col-12">
-        <div class="card border-0 shadow-sm page-card">
-          <div class="card-body p-4 p-md-5">
-            <div class="mb-4 text-center text-md-start">
-              <span class="badge rounded-pill text-bg-success-subtle text-success-emphasis mb-3">CV vs JD Analyzer</span>
-              <h1 class="display-6 mb-2">Run a quick gap analysis</h1>
-              <p class="text-secondary mb-0">Paste a CV and job description to compare skills, highlight gaps, and surface matches.</p>
-            </div>
+<div class="shell">
+  <header class="pagehead">
+    <span class="eyebrow pagehead__eyebrow">CV against job description</span>
+    <h1 class="display">Find out exactly where<br>your CV falls short</h1>
+    <p class="lead">Paste a CV and the job description you are aiming at. Skillmap returns a match score,
+      the gaps that matter most, and the evidence behind every skill it counts as a match.</p>
+  </header>
 
-            <form method="post" class="row g-4">
-              {% csrf_token %}
-              <div class="col-12">
-                <label for="job_title" class="form-label fw-semibold">Job title</label>
-                <input id="job_title" class="form-control form-control-lg" name="job_title" type="text" placeholder="e.g. Junior Data Analyst">
-              </div>
+  <form method="post" class="panel worksheet" data-analyze-form>
+    {% csrf_token %}
 
-              <div class="col-12 col-lg-6">
-                <label for="cv_text" class="form-label fw-semibold">CV text</label>
-                <textarea id="cv_text" class="form-control" name="cv_text" rows="16" required placeholder="Paste your CV here"></textarea>
-              </div>
+    <div class="field">
+      <label class="field__label" for="job_title">
+        <span class="field__index">01</span> Job title
+        <span class="field__hint">Optional</span>
+      </label>
+      <input class="input" id="job_title" name="job_title" type="text" placeholder="Data Analyst, Commercial Insight">
+    </div>
 
-              <div class="col-12 col-lg-6">
-                <label for="jd_text" class="form-label fw-semibold">Job description text</label>
-                <textarea id="jd_text" class="form-control" name="jd_text" rows="16" required placeholder="Paste the job description here"></textarea>
-              </div>
+    <div class="worksheet__pair">
+      <div class="field">
+        <label class="field__label" for="cv_text">
+          <span class="field__index">02</span> Your CV
+          <span class="field__hint" data-counter-for="cv_text">0 / 20,000</span>
+        </label>
+        <textarea class="textarea" id="cv_text" name="cv_text" rows="12" required
+          maxlength="20000" placeholder="Paste the full text of your CV"></textarea>
+      </div>
 
-              <div class="col-12 d-flex justify-content-end align-items-center gap-3">
-                {% if not user.is_authenticated %}
-                <p class="text-secondary small mb-0"><a href="{% url 'account_login' %}">Log in</a> to save your results.</p>
-                {% endif %}
-                <button type="submit" class="btn btn-primary btn-lg px-4">Analyze</button>
-              </div>
-            </form>
-          </div>
-        </div>
+      <div class="field">
+        <label class="field__label" for="jd_text">
+          <span class="field__index">03</span> Job description
+          <span class="field__hint" data-counter-for="jd_text">0 / 20,000</span>
+        </label>
+        <textarea class="textarea" id="jd_text" name="jd_text" rows="12" required
+          maxlength="20000" placeholder="Paste the full job description"></textarea>
       </div>
     </div>
+
+    <div class="worksheet__foot">
+      {% if user.is_authenticated %}
+        <p class="worksheet__note">Your report will be ready to save to your history.</p>
+      {% else %}
+        <p class="worksheet__note"><a href="{% url 'account_login' %}">Log in</a> to keep a copy of your report.</p>
+      {% endif %}
+      <button type="submit" class="btn btn--primary" data-submit>Run analysis</button>
+    </div>
+  </form>
+
+  <section class="steps" aria-label="How it works">
+    <div class="step">
+      <span class="step__index">01</span>
+      <h2 class="step__title">Both documents are read down</h2>
+      <p class="step__body">Skillmap pulls the sections that carry evidence and requirements, then discards the rest.</p>
+    </div>
+    <div class="step">
+      <span class="step__index">02</span>
+      <h2 class="step__title">Requirements are matched to evidence</h2>
+      <p class="step__body">Every requirement is checked against what the CV actually demonstrates, not just keywords.</p>
+    </div>
+    <div class="step">
+      <span class="step__index">03</span>
+      <h2 class="step__title">Gaps come back ranked</h2>
+      <p class="step__body">Each gap is graded by severity and paired with a route to close it, with a rough timescale.</p>
+    </div>
   </section>
+</div>
 {% endblock %}

@@ -1,54 +1,48 @@
 {% extends "base.html" %}
 
-{% block title %}Analysis History{% endblock %}
+{% block title %}History{% endblock %}
 
 {% block content %}
-<section class="container py-5">
-  <div class="row justify-content-center">
-    <div class="col-12 col-xl-10">
-      <div class="card border-0 shadow-sm page-card">
-        <div class="card-body p-4 p-md-5">
-          <div class="mb-4 text-center text-md-start">
-            <span class="badge rounded-pill text-bg-secondary-subtle text-secondary-emphasis mb-3">History</span>
-            <h1 class="display-6 mb-2">Your saved analyses</h1>
-            <p class="text-secondary mb-0">All analyses you have saved to your account.</p>
-          </div>
+<div class="shell">
+  <header class="pagehead">
+    <span class="eyebrow pagehead__eyebrow">Saved reports</span>
+    <h1 class="display">History</h1>
+    <p class="lead">Every report you have saved, newest first.</p>
+  </header>
 
-          {% if analyses %}
-          <div class="list-group list-group-flush">
-            {% for analysis in analyses %}
-            <a href="{% url 'results' pk=analysis.pk %}" class="list-group-item list-group-item-action bg-transparent px-0 py-3">
-              <div class="d-flex justify-content-between align-items-start gap-3">
-                <div>
-                  <div class="fw-semibold mb-1">{{ analysis.job_title|default:"Untitled analysis" }}</div>
-                  <div class="text-secondary small">{{ analysis.created_at|date:"d M Y, H:i" }}</div>
-                </div>
-                <div class="d-flex align-items-center gap-2 flex-shrink-0">
-                  {% if analysis.match_score is not None %}
-                  <span class="badge text-bg-dark">{{ analysis.match_score }}% match</span>
-                  {% endif %}
-                  {% if analysis.status == 'complete' %}
-                  <span class="badge text-bg-success">Complete</span>
-                  {% elif analysis.status == 'failed' %}
-                  <span class="badge text-bg-danger">Failed</span>
-                  {% else %}
-                  <span class="badge text-bg-secondary">{{ analysis.status }}</span>
-                  {% endif %}
-                </div>
-              </div>
-            </a>
-            {% endfor %}
-          </div>
-          {% else %}
-          <p class="text-secondary">No analyses saved yet. <a href="{% url 'analyze' %}">Run your first one.</a></p>
-          {% endif %}
-
-          <div class="mt-4 text-center text-md-start">
-            <a href="{% url 'analyze' %}" class="btn btn-outline-primary">Run a new analysis</a>
-          </div>
-        </div>
+  {% if analyses %}
+    <div class="ledger">
+      <div class="ledger__head" aria-hidden="true">
+        <span>Role</span>
+        <span>Date</span>
+        <span>Score</span>
+        <span>Status</span>
       </div>
+      {% for analysis in analyses %}
+        <a class="ledger__row" href="{% url 'results' pk=analysis.pk %}">
+          <span class="ledger__title">{{ analysis.job_title|default:"Untitled role" }}</span>
+          <span class="ledger__date">{{ analysis.created_at|date:"j M Y, H:i" }}</span>
+          <span class="ledger__score">
+            {% if analysis.match_score is not None %}
+              <strong>{{ analysis.match_score }}</strong>/100
+              <span class="ledger__meter"><span style="width: {{ analysis.match_score }}%;"></span></span>
+            {% else %}
+              n/a
+            {% endif %}
+          </span>
+          <span class="chip chip--{{ analysis.status }} ledger__status">{{ analysis.get_status_display }}</span>
+        </a>
+      {% endfor %}
     </div>
+  {% else %}
+    <div class="blank">
+      <p>You have not saved any reports yet.</p>
+      <a class="btn btn--primary" href="{% url 'analyze' %}">Run your first analysis</a>
+    </div>
+  {% endif %}
+
+  <div class="report__actions">
+    <a class="btn btn--ghost" href="{% url 'analyze' %}">Run a new analysis</a>
   </div>
-</section>
+</div>
 {% endblock %}

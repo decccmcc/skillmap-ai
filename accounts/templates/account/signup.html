@@ -1,53 +1,48 @@
 {% extends "base.html" %}
 
-{% block title %}Sign up{% endblock %}
+{% block title %}Create an account{% endblock %}
 
 {% block content %}
-<section class="container py-5">
-  <div class="row justify-content-center">
-    <div class="col-12 col-md-8 col-lg-5">
-      <div class="card border-0 shadow-sm">
-        <div class="card-body p-4 p-md-5">
-          <h1 class="h3 mb-3">Create an account</h1>
-          <p class="text-secondary mb-4">Sign up to start running gap analyses.</p>
+<div class="shell auth">
+  <div class="panel auth__panel">
+    <span class="eyebrow">Account</span>
+    <h1 class="auth__title">Create an account</h1>
+    <p class="auth__sub">Save your reports and come back to them as you close the gaps.</p>
 
-          {% if form.errors %}
-            <div class="alert alert-danger" role="alert">
-              {% for field in form %}
-                {% for error in field.errors %}
-                  <div>{{ error }}</div>
-                {% endfor %}
-              {% endfor %}
-              {% for error in form.non_field_errors %}
-                <div>{{ error }}</div>
-              {% endfor %}
-            </div>
-          {% endif %}
+    {% if form.errors %}
+      <div class="notice notice--error" role="alert">
+        {% for field in form %}
+          {% for error in field.errors %}<p>{{ error }}</p>{% endfor %}
+        {% endfor %}
+        {% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+      </div>
+    {% endif %}
 
-          <form method="post" action="{% url 'account_signup' %}">
-            {% csrf_token %}
-            <div class="mb-3">
-              <label for="id_username" class="form-label">Username</label>
-              <input type="text" name="username" class="form-control" id="id_username" required autofocus>
-            </div>
-            <div class="mb-3">
-              <label for="id_password1" class="form-label">Password</label>
-              <input type="password" name="password1" class="form-control" id="id_password1" required>
-            </div>
-            <div class="mb-4">
-              <label for="id_password2" class="form-label">Confirm password</label>
-              <input type="password" name="password2" class="form-control" id="id_password2" required>
-            </div>
-
-            <button type="submit" class="btn btn-primary w-100">Sign up</button>
-          </form>
-
-          <p class="text-center text-secondary small mt-4 mb-0">
-            Already have an account? <a href="{% url 'account_login' %}">Log in</a>
-          </p>
+    <form method="post" action="{% url 'account_signup' %}">
+      {% csrf_token %}
+      <div class="auth__fields">
+        <div class="field">
+          <label class="field__label" for="id_username">Username</label>
+          <input class="input" type="text" name="username" id="id_username" autocomplete="username" required autofocus>
+        </div>
+        <div class="field">
+          <label class="field__label" for="id_password1">Password</label>
+          <input class="input" type="password" name="password1" id="id_password1" autocomplete="new-password" required>
+        </div>
+        <div class="field">
+          <label class="field__label" for="id_password2">Confirm password</label>
+          <input class="input" type="password" name="password2" id="id_password2" autocomplete="new-password" required>
         </div>
       </div>
-    </div>
+
+      {% if redirect_field_value %}
+        <input type="hidden" name="{{ redirect_field_name }}" value="{{ redirect_field_value }}">
+      {% endif %}
+
+      <button type="submit" class="btn btn--primary btn--block">Create account</button>
+    </form>
+
+    <p class="auth__alt">Already registered? <a href="{% url 'account_login' %}">Log in</a></p>
   </div>
-</section>
+</div>
 {% endblock %}
