@@ -3,34 +3,33 @@
 {% block title %}History{% endblock %}
 
 {% block content %}
-<div class="shell">
+<div class="shell report">
   <header class="pagehead">
-    <span class="eyebrow pagehead__eyebrow">Saved reports</span>
-    <h1 class="display">History</h1>
-    <p class="lead">Every report you have saved, newest first.</p>
+    <div class="pagehead__row">
+      <div>
+        <span class="label">Saved reports</span>
+        <h1 class="h1">History</h1>
+      </div>
+      <a class="btn btn--primary" href="{% url 'analyze' %}">New analysis</a>
+    </div>
   </header>
 
   {% if analyses %}
     <div class="ledger">
-      <div class="ledger__head" aria-hidden="true">
-        <span>Role</span>
-        <span>Date</span>
-        <span>Score</span>
-        <span>Status</span>
-      </div>
       {% for analysis in analyses %}
         <a class="ledger__row" href="{% url 'results' pk=analysis.pk %}">
-          <span class="ledger__title">{{ analysis.job_title|default:"Untitled role" }}</span>
-          <span class="ledger__date">{{ analysis.created_at|date:"j M Y, H:i" }}</span>
-          <span class="ledger__score">
+          <div class="ledger__main">
+            <div class="ledger__title">{{ analysis.job_title|default:"Untitled role" }}</div>
+            <div class="ledger__date">{{ analysis.created_at|date:"j M Y, H:i" }}</div>
+          </div>
+          <div class="ledger__end">
+            <span class="chip chip--{{ analysis.status }}"><span class="chip__dot"></span>{{ analysis.get_status_display }}</span>
             {% if analysis.match_score is not None %}
-              <strong>{{ analysis.match_score }}</strong>/100
-              <span class="ledger__meter"><span style="width: {{ analysis.match_score }}%;"></span></span>
+              {% include "analyzer/_ring.html" with score=analysis.match_score modifier="ring--sm" %}
             {% else %}
-              n/a
+              <span class="ledger__na">n/a</span>
             {% endif %}
-          </span>
-          <span class="chip chip--{{ analysis.status }} ledger__status">{{ analysis.get_status_display }}</span>
+          </div>
         </a>
       {% endfor %}
     </div>
@@ -40,9 +39,5 @@
       <a class="btn btn--primary" href="{% url 'analyze' %}">Run your first analysis</a>
     </div>
   {% endif %}
-
-  <div class="report__actions">
-    <a class="btn btn--ghost" href="{% url 'analyze' %}">Run a new analysis</a>
-  </div>
 </div>
 {% endblock %}

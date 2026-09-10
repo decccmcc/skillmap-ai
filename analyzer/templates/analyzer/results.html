@@ -1,79 +1,107 @@
 {% extends "base.html" %}
+{% load scoring %}
 
 {% block title %}Report{% endblock %}
 
 {% block content %}
 <div class="shell report">
-  <div class="report__meta">
-    <span>Gap report</span>
-    {% if analysis.created_at %}<span>{{ analysis.created_at|date:"j M Y" }}</span>{% endif %}
-    {% if analysis.pk %}
-      <span class="chip chip--saved">Saved</span>
-    {% elif analysis.status == 'failed' %}
-      <span class="chip chip--failed">Failed</span>
-    {% else %}
-      <span class="chip">Not saved</span>
-    {% endif %}
-  </div>
-
-  <header class="report__title">
-    <h1 class="display">{{ analysis.job_title|default:"Untitled role" }}</h1>
+  <header class="pagehead">
+    <div class="pagehead__row">
+      <div>
+        <span class="label">Analysis results</span>
+        <h1 class="h1">{{ analysis.job_title|default:"Untitled role" }}</h1>
+      </div>
+      <div class="report__meta">
+        {% if analysis.created_at %}<span class="chip">{{ analysis.created_at|date:"j M Y" }}</span>{% endif %}
+        {% if analysis.pk %}
+          <span class="chip chip--saved"><span class="chip__dot"></span>Saved</span>
+        {% elif analysis.status == 'failed' %}
+          <span class="chip chip--failed"><span class="chip__dot"></span>Failed</span>
+        {% else %}
+          <span class="chip"><span class="chip__dot"></span>Not saved</span>
+        {% endif %}
+      </div>
+    </div>
   </header>
 
   {% if analysis.result.error %}
-    <div class="notice notice--error report__error" role="alert">
+    <div class="notice notice--error" role="alert">
       <span class="notice__label">Analysis failed</span>
       <p class="notice__detail">{{ analysis.result.message|default:analysis.result.error }}</p>
     </div>
   {% else %}
-    <section class="report__overview">
-      <div class="score">
-        <span class="eyebrow">Match score</span>
-        <p class="score__value">
-          {% if analysis.match_score is not None %}{{ analysis.match_score }}{% else %}n/a{% endif %}
-          <span class="score__out-of">/100</span>
-        </p>
-        {% if analysis.match_score is not None %}
-          <div class="score__meter" role="img" aria-label="Match score {{ analysis.match_score }} out of 100">
-            <span class="score__fill" style="width: {{ analysis.match_score }}%;"></span>
+    <section class="overview">
+      <div class="card">
+        <div class="card__body">
+          <h2 class="h2">Summary</h2>
+          <p class="summary__text">{{ analysis.result.summary|default:"No summary was returned." }}</p>
+          <div class="stats">
+            <div>
+              <div class="stat__key">Gaps found</div>
+              <div class="stat__value">{{ analysis.result.gaps|length }}</div>
+            </div>
+            <div>
+              <div class="stat__key">Skills matched</div>
+              <div class="stat__value">{{ analysis.result.matches|length }}</div>
+            </div>
+            <div>
+              <div class="stat__key">Status</div>
+              <div class="stat__value">{{ analysis.get_status_display|default:analysis.status|capfirst }}</div>
+            </div>
           </div>
-          <span class="score__band">
-            {% if analysis.match_score >= 75 %}Strong alignment
-            {% elif analysis.match_score >= 50 %}Partial alignment
-            {% elif analysis.match_score >= 25 %}Limited alignment
-            {% else %}Minimal alignment{% endif %}
-          </span>
-        {% endif %}
+        </div>
       </div>
 
-      <div>
-        <span class="eyebrow">Summary</span>
-        <p class="lead report__summary">{{ analysis.result.summary|default:"No summary was returned." }}</p>
+      <div class="card">
+        <div class="card__body score {{ analysis.match_score|score_band }}">
+          <span class="label">Match score</span>
+          {% if analysis.match_score is not None %}
+            {% include "analyzer/_ring.html" with score=analysis.match_score %}
+            <span class="score__band">{{ analysis.match_score|score_band_label }}</span>
+          {% else %}
+            <p class="empty">No score returned.</p>
+          {% endif %}
+        </div>
       </div>
     </section>
 
-    <div class="report__columns">
-      <section>
-        <div class="section__head">
-          <h2 class="section__title">Gaps</h2>
-          <span class="section__count">{{ analysis.result.gaps|length }}</span>
-        </div>
+    <details class="card group group--gaps" open>
+      <summary class="group__head">
+        <span class="group__icon">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+            <path d="M10 3.2 18 17H2z" stroke-linejoin="round" />
+            <path d="M10 8.4v3.4M10 14.3h.01" />
+          </svg>
+        </span>
+        <span class="group__title">Gaps</span>
+        <span class="count">{{ analysis.result.gaps|length }}</span>
+        <svg class="group__chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m5 7.5 5 5 5-5" />
+        </svg>
+      </summary>
+      <div class="group__body">
         {% for gap in analysis.result.gaps %}
-          <article class="entry">
-            <div class="entry__head">
-              <h3 class="entry__skill">{{ gap.skill }}</h3>
-              <span class="chip chip--{{ gap.severity|lower }}">{{ gap.severity|default:"unrated" }}</span>
+          <article class="finding">
+            <div class="finding__head">
+              <h3 class="finding__skill">{{ gap.skill }}</h3>
+              <span class="chip chip--{{ gap.severity|lower }}">{{ gap.severity|default:"unrated"|capfirst }}</span>
             </div>
             <dl class="facts">
-              <dt>Role</dt>
-              <dd>{{ gap.jd_says }}</dd>
+              <div>
+                <dt>Role</dt>
+                <dd>{{ gap.jd_says }}</dd>
+              </div>
               {% if gap.cv_says and gap.cv_says != "null" %}
-                <dt>CV</dt>
-                <dd>{{ gap.cv_says }}</dd>
+                <div>
+                  <dt>CV</dt>
+                  <dd>{{ gap.cv_says }}</dd>
+                </div>
               {% endif %}
               {% if gap.overlap_note %}
-                <dt>Read</dt>
-                <dd>{{ gap.overlap_note }}</dd>
+                <div>
+                  <dt>Read</dt>
+                  <dd>{{ gap.overlap_note }}</dd>
+                </div>
               {% endif %}
             </dl>
             {% if gap.learning_pathway %}
@@ -86,30 +114,40 @@
         {% empty %}
           <p class="empty">No gaps were returned for this comparison.</p>
         {% endfor %}
-      </section>
+      </div>
+    </details>
 
-      <section>
-        <div class="section__head">
-          <h2 class="section__title">Matches</h2>
-          <span class="section__count">{{ analysis.result.matches|length }}</span>
-        </div>
+    <details class="card group group--matches" open>
+      <summary class="group__head">
+        <span class="group__icon">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="10" cy="10" r="7.5" />
+            <path d="m6.6 10.2 2.3 2.3 4.5-4.8" />
+          </svg>
+        </span>
+        <span class="group__title">Matches</span>
+        <span class="count">{{ analysis.result.matches|length }}</span>
+        <svg class="group__chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m5 7.5 5 5 5-5" />
+        </svg>
+      </summary>
+      <div class="group__body">
         {% for match in analysis.result.matches %}
-          <article class="entry">
-            <div class="entry__head">
-              <h3 class="entry__skill">{{ match.skill }}</h3>
-              <span class="chip chip--{{ match.confidence|lower }}">{{ match.confidence|default:"unrated" }}</span>
+          <article class="finding">
+            <div class="finding__head">
+              <h3 class="finding__skill">{{ match.skill }}</h3>
+              <span class="chip chip--{{ match.confidence|lower }}">{{ match.confidence|default:"unrated"|capfirst }}</span>
             </div>
-            <p class="entry__note">{{ match.how }}</p>
+            <p class="finding__note">{{ match.how }}</p>
           </article>
         {% empty %}
           <p class="empty">No matches were returned for this comparison.</p>
         {% endfor %}
-      </section>
-    </div>
+      </div>
+    </details>
   {% endif %}
 
-  <div class="report__actions">
-    <a class="btn btn--ghost" href="{% url 'analyze' %}">Run another analysis</a>
+  <div class="actions">
     {% if not analysis.pk and not analysis.result.error %}
       {% if user.is_authenticated %}
         <form method="post" action="{% url 'save_analysis' %}">
@@ -121,9 +159,11 @@
           <input type="hidden" name="match_score" value="{{ analysis.match_score }}">
           <button type="submit" class="btn btn--primary">Save to history</button>
         </form>
-      {% else %}
-        <p class="worksheet__note"><a href="{% url 'account_login' %}">Log in</a> to save this report to your history.</p>
       {% endif %}
+    {% endif %}
+    <a class="btn btn--secondary" href="{% url 'analyze' %}">Run another analysis</a>
+    {% if not analysis.pk and not analysis.result.error and not user.is_authenticated %}
+      <p class="actions__note"><a href="{% url 'account_login' %}">Log in</a> to save this report to your history.</p>
     {% endif %}
   </div>
 </div>
