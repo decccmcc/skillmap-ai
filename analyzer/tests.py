@@ -3,9 +3,10 @@ from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core.cache import cache
-from django.test import Client, TestCase
+from django.test import Client, SimpleTestCase, TestCase
 from django.urls import reverse
 
+from .helpers import extract_cv_summary
 from .models import GapAnalysis
 
 
@@ -109,7 +110,7 @@ class _FakeGroqClient:
         def __init__(self, text):
             self._text = text
 
-        def create(self, model, messages):
+        def create(self, model, messages, **kwargs):
             return _FakeCompletionResponse(self._text)
 
     def __init__(self, text):
@@ -328,3 +329,95 @@ class SaveAnalysisViewTests(TestCase):
         self.assertEqual(obj.cv_text, sample['cv_text'])
         self.assertEqual(obj.jd_text, sample['jd_text'])
         self.assertEqual(obj.match_score, sample['expected_score'])
+
+
+def _extraction_report(cv, extracted, missing):
+    """Show the input beside what the model would actually receive.
+
+    Everything the extractor drops is invisible to the analysis, so a failure
+    here is only useful if it shows what got through.
+    """
+    lines = cv.strip().split('\n')
+    kept = round(100 * len(extracted) / len(cv)) if cv else 0
+    numbered = '\n'.join(f'  {i:>2} | {line}' for i, line in enumerate(lines, 1))
+    dropped = '\n'.join(f'  - {fragment!r}' for fragment in missing)
+    return (
+        f'\n\nThe CV extractor dropped content the model needs.\n'
+        f"{'=' * 72}\n"
+        f'INPUT ({len(lines)} lines, {len(cv)} chars)\n'
+        f'{numbered}\n'
+        f"{'-' * 72}\n"
+        f'SENT TO THE MODEL ({len(extracted)} chars, {kept}% of input)\n'
+        f"  {extracted or '(nothing survived)'}\n"
+        f"{'-' * 72}\n"
+        f'MISSING ({len(missing)})\n'
+        f'{dropped}\n'
+        f"{'=' * 72}"
+    )
+
+
+class ExtractCvSummaryTests(SimpleTestCase):
+    """`extract_cv_summary` trims the CV before the model call, so anything it
+    drops can never be matched against the JD. These pin what has to survive."""
+
+    def assertSurvives(self, cv, *fragments):
+        extracted = extract_cv_summary(cv)
+        missing = [f for f in fragments if f.lower() not in extracted.lower()]
+        if missing:
+            self.fail(_extraction_report(cv, extracted, missing))
+        return extracted
+
+    def test_prose_sentence_is_not_mistaken_for_a_section_header(self):
+        """A sentence that mentions 'experience' is content, not a header."""
+        cv = (
+            'Jane Doe\n'
+            'Senior Data Analyst with 5 years of experience building dashboards.\n'
+            'Cut reporting time by 40%.'
+        )
+        self.assertSurvives(cv, '5 years', 'Senior Data Analyst')
+
+    def test_words_merely_containing_a_header_pattern_survive(self):
+        """'framework' and 'network' contain 'work' but are not headers."""
+        cv = (
+            'Jane Doe\n'
+            'Built reporting frameworks used by 200+ staff.\n'
+            'Designed network monitoring dashboards.\n'
+            'Worked with stakeholders across three business units.'
+        )
+        self.assertSurvives(cv, 'frameworks', 'network', 'stakeholders')
+
+    def test_skip_patterns_do_not_match_inside_longer_words(self):
+        """'applying' contains 'apply', but is not application boilerplate."""
+        cv = (
+            'Jane Doe\n'
+            'Applying machine learning to demand forecasting.\n'
+            'Owned the churn model end to end.'
+        )
+        self.assertSurvives(cv, 'machine learning')
+
+    def test_a_cv_without_section_headers_keeps_more_than_six_lines(self):
+        """Unsectioned CVs fall in the default bucket, which is capped short."""
+        cv = (
+            'Reduced monthly close from 10 days to 4.\n'
+            'Automated the weekly KPI pack in Python.\n'
+            'Migrated legacy reports to Power BI.\n'
+            'Introduced dbt tests across 40 models.\n'
+            'Cut cloud spend by 18% through query tuning.\n'
+            'Mentored two junior analysts.\n'
+            'Presented quarterly results to the exec team.\n'
+            'Owned the customer churn model end to end.'
+        )
+        self.assertSurvives(cv, 'quarterly results', 'churn model')
+
+    def test_real_section_headers_still_route_their_contents(self):
+        """The behaviour the extractor was written for must keep working."""
+        cv = (
+            'PROFILE\n'
+            'Analyst delivering commercial insight.\n'
+            'SKILLS\n'
+            'SQL\n'
+            'Python\n'
+            'Tableau'
+        )
+        extracted = self.assertSurvives(cv, 'SQL', 'Python', 'Tableau')
+        self.assertIn('Skills:', extracted)
