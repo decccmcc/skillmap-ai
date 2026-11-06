@@ -1,174 +1,218 @@
 # Skillmap AI
 
-Skillmap AI is a Django application for comparing a CV against a job description and returning a structured gap analysis. The current flow accepts pasted text, stores the request as a `GapAnalysis` record, summarizes the inputs, sends them to a Groq model, and renders the result in a browser-friendly report.
+[![CI](https://github.com/decccmcc/skillmap-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/decccmcc/skillmap-ai/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
+![Django](https://img.shields.io/badge/django-6.0-092E20?logo=django&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## What It Does
+**Paste a CV and a job description. Get a match score, the skill gaps that matter, and a route to close each one.**
 
-- Accepts CV text, job description text, and an optional job title.
-- Extracts a compact summary of the CV and job description before the model call.
-- Produces a JSON response with a match score, summary, gaps, and matches.
-- Persists every analysis in SQLite by default, or another database when `DATABASE_URL` is set.
-- Exposes a simple Django admin site for inspecting stored analyses.
+Skillmap AI is a Django web app that compares a CV against a job description with a large language model. Instead of keyword counting, it checks each requirement against the evidence in the CV. It returns a structured report: an overall score, gaps graded by severity with a learning pathway for each, and the matches it found, with the evidence behind them.
 
-## Tech Stack
+<!-- Live demo: add the deployed URL here once it is live, e.g.
+**[Live demo →](https://your-app.vercel.app)** -->
 
-- Python 3 and Django 6
-- SQLite for local development
-- `dj-database-url` for optional database configuration from `DATABASE_URL`
-- Groq for the primary analysis flow
-- Google GenAI libraries are included for local experiments and test scripts
-- A hand-written stylesheet with self-hosted webfonts, no CSS framework or CDN
+<!-- Screenshots: save images to docs/screenshots/ and uncomment.
+<p align="center">
+  <img src="docs/screenshots/analyze.png" alt="New analysis form" width="48%">
+  <img src="docs/screenshots/results.png" alt="Gap analysis report" width="48%">
+</p>
+-->
 
-## Project Layout
+---
 
-- `core/` Django project settings and URL routing
-- `analyzer/` app with models, views, helpers, and templates
-- `accounts/` app with the allauth login and signup templates
-- `templates/base.html` shared page shell
-- `static/` stylesheet, enhancement script, and self-hosted fonts
-- `scripts/` standalone helper scripts for testing extraction behavior
-- `test_extraction_logging.py` local script for checking summary extraction and logging
-- `test_gemini.py` local script for checking Gemini connectivity
+## Contents
 
-## Requirements
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Tech stack](#tech-stack)
+- [Getting started](#getting-started)
+- [Running the tests](#running-the-tests)
+- [Deployment](#deployment)
+- [Design decisions](#design-decisions)
+- [Project structure](#project-structure)
+- [Roadmap](#roadmap)
+- [License](#license)
 
-- Python 3.11 or newer is recommended
-- A virtual environment
-- A Groq API key for the main analysis endpoint
-- Optional Gemini API key if you want to run the Gemini test script
+## Features
 
-## Setup
+- **Match score (0–100)** with a band label (strong, good, partial, weak)
+- **Gaps graded by severity** (critical, moderate, minor). Each one shows what the job description asks for, what the CV shows, and a learning pathway with a rough timescale
+- **Evidence-backed matches** that say *how* the CV demonstrates each skill, graded as strong or partial
+- **Accounts and history.** Sign up, save reports, and come back to them later
+- **Per-user data isolation.** Users can only ever see their own reports
+- **Try before signing up.** Anyone can run an analysis. Logging in is only needed to save it
+- **Input trimming.** CVs and job descriptions are cut down to their relevant sections before the model call, which reduces token use
+- **Accessible UI.** Hand-written CSS with self-hosted fonts, no CDN, a skip link, and live character counters
 
-Create and activate a virtual environment, then install dependencies:
+## How it works
+
+```mermaid
+flowchart LR
+    A[User pastes CV + JD] --> B[Validate input<br/>≤ 20,000 chars each]
+    B --> C[Extract relevant sections<br/>helpers.py]
+    C --> D[Groq LLM<br/>structured JSON prompt]
+    D --> E[Parse JSON<br/>fence-tolerant]
+    E --> F[(Cache<br/>1-hour expiry)]
+    F --> G[Results page]
+    G -->|Logged in + Save| H[(GapAnalysis<br/>owned by user)]
+    H --> I[History]
+```
+
+1. The form posts the CV text, the job description text and an optional job title.
+2. `extract_cv_summary` and `extract_jd_summary` keep the skills, experience, education, requirements and responsibilities, and drop boilerplate such as culture blurbs and application instructions.
+3. The trimmed text goes to a Groq-hosted model with a prompt that asks for a fixed JSON shape.
+4. `parse_json_response` strips code fences and pulls out the JSON object, even when the model wraps it in prose.
+5. The result is held in the cache under a random token, tied to the browser session that created it, and shown on the results page.
+6. A logged-in user can save the report. It is then stored as a `GapAnalysis` row linked to their account.
+
+## Tech stack
+
+| Layer | Choice |
+|---|---|
+| Language | Python 3.12 |
+| Framework | Django 6 |
+| Auth | django-allauth (username + password) |
+| LLM | Groq API |
+| Database | SQLite locally, PostgreSQL in production (via `dj-database-url`) |
+| Cache | Django database cache (temporary unsaved results) |
+| Static files | WhiteNoise with compressed, hashed assets |
+| Frontend | Django templates, hand-written CSS, a small vanilla JS file |
+| Hosting | Vercel (serverless) or any WSGI host via Gunicorn (`Procfile`) |
+| CI | GitHub Actions |
+
+## Getting started
+
+### Prerequisites
+
+- Python 3.12
+- A free [Groq API key](https://console.groq.com/keys)
+
+### Setup
 
 ```bash
+git clone https://github.com/decccmcc/skillmap-ai.git
+cd skillmap-ai
+
 python -m venv .venv
-source .venv/Scripts/activate
+source .venv/Scripts/activate      # Windows (Git Bash)
+# .venv\Scripts\Activate.ps1       # Windows (PowerShell)
+# source .venv/bin/activate        # macOS / Linux
+
 pip install -r requirements.txt
 ```
 
-On Windows PowerShell, activate the environment with:
+Copy the example environment file and fill it in:
 
-```powershell
-.venv\Scripts\Activate.ps1
+```bash
+cp .env.example .env
 ```
 
-Create a `.env` file in the project root with the environment variables you need. At minimum, the main app expects:
+| Variable | Required | Description |
+|---|---|---|
+| `SECRET_KEY` | Yes | Django secret key. Generate one with `python -c "from django.core.management.utils import get_random_secret_key as k; print(k())"` |
+| `GROQ_API_KEY` | Yes | Key for the analysis model |
+| `DEBUG` | No | `True` for local development. Leave it unset in production |
+| `DATABASE_URL` | No | A Postgres URL. Leave it unset to use local SQLite |
 
-```env
-SECRET_KEY=your-secret-key
-DEBUG=True
-GROQ_API_KEY=your-groq-api-key
-```
-
-Optional settings:
-
-```env
-DATABASE_URL=postgresql://user:password@host:5432/dbname
-GEMINI_API_KEY=your-gemini-api-key
-```
-
-## Running The App
-
-Apply migrations and start the development server:
+Then run:
 
 ```bash
 python manage.py migrate
+python manage.py createsuperuser   # optional, for /admin/
 python manage.py runserver
 ```
 
-Open `http://127.0.0.1:8000/` and paste a CV plus a job description to generate a report.
+Open <http://127.0.0.1:8000/>.
 
-The result page is available at `/results/<id>/`, where `<id>` is the stored analysis ID.
-
-## Admin
-
-Create a superuser if you want to inspect `GapAnalysis` records in Django admin:
-
-```bash
-python manage.py createsuperuser
-```
-
-Then visit `/admin/`.
-
-## Testing And Local Scripts
-
-Run the Django test suite with:
+## Running the tests
 
 ```bash
 python manage.py test
 ```
 
-Useful local scripts:
+The tests use a fake Groq client, so they never call the real API and don't need an API key. They cover:
 
-```bash
-python test_extraction_logging.py
-python test_gemini.py
+- the analyze → cache → results flow, including refreshing the results page without calling the model again
+- results being private to the browser session that created them
+- malformed and oversized input
+- concurrent submissions not overwriting each other
+- saving a report for a logged-in user
+- the extraction helpers' handling of headings, prose, and words that merely contain a heading keyword
+
+A custom test runner ([core/runner.py](core/runner.py)) swaps in plain static storage, so the suite runs from a clean checkout with no `collectstatic` step.
+
+CI runs the suite, `manage.py check`, and a check for missing migrations on every push and pull request.
+
+## Deployment
+
+### Vercel
+
+Vercel detects the Django project and serves `core/wsgi.py` as a function, so no `vercel.json` is needed.
+
+1. Create a hosted Postgres database (for example Neon or Supabase). Vercel's filesystem is read-only, so SQLite can't be used there. The settings raise `ImproperlyConfigured` on Vercel if `DATABASE_URL` is missing.
+2. Set `SECRET_KEY`, `GROQ_API_KEY` and `DATABASE_URL` in the Vercel project's settings. Leave `DEBUG` unset.
+3. Apply migrations against the production database yourself, because the Vercel build doesn't run them:
+
+   ```bash
+   DATABASE_URL=postgresql://... python manage.py migrate
+   ```
+
+`ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS` already accept `*.vercel.app` and the `VERCEL_URL`/`VERCEL_PROJECT_PRODUCTION_URL` values Vercel injects, so preview deployments work without changes.
+
+> `.python-version` pins only the minor version (`3.12`). Pinning a patch release such as `3.12.8` fails the build, because uv only carries the latest patch of each minor version.
+
+### Other WSGI hosts
+
+The `Procfile` (`web: gunicorn core.wsgi`) works on Heroku-style platforms. Set the same environment variables, add your domain to `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`, and run `migrate` and `collectstatic` during release.
+
+## Design decisions
+
+- **Unsaved results live in the cache, not the session.** A full CV and report can be tens of kilobytes. Keeping them in the cache, with a 1-hour expiry, stops personal data from piling up in session rows. Each entry records the session key that created it, and any other browser is redirected away.
+- **Only reports you choose to save are stored.** Nothing is written to `GapAnalysis` until a logged-in user saves the report.
+- **Ownership is checked in every query.** Saved reports are always fetched with `user=request.user`, so guessing a report ID returns a 404, not someone else's CV.
+- **Inputs are trimmed before the model call.** The extractors keep the sections that carry evidence or requirements. Heading matching is anchored to word boundaries, so "framework" isn't mistaken for a "work" heading, and a sentence like "5 years of experience…" isn't treated as an "Experience" heading.
+- **LLM output is handled defensively.** Responses are parsed with a tolerant JSON extractor, and scores outside 0–100 are discarded. A failed parse shows an error state instead of a server error.
+- **No frontend build step.** The UI is server-rendered with hand-written CSS, self-hosted fonts and about 40 lines of progressive-enhancement JavaScript. The app works with JavaScript turned off.
+
+## Project structure
+
+```text
+skillmap-ai/
+├── core/                 # Project settings, URLs, WSGI, custom test runner
+├── analyzer/             # Main app
+│   ├── helpers.py        # CV/JD extraction and JSON parsing
+│   ├── views.py          # analyze, results, save, history (+ the LLM prompt)
+│   ├── models.py         # GapAnalysis
+│   ├── templatetags/     # Score band filters
+│   ├── templates/        # analyze, results, history
+│   └── tests.py
+├── accounts/             # allauth login and signup templates
+├── templates/base.html   # Shared page shell
+├── static/               # CSS, JS, self-hosted fonts
+├── scripts/              # Standalone extraction check scripts
+└── .github/workflows/    # CI
 ```
 
-`test_extraction_logging.py` exercises the CV and job description summarizers and prints the extracted text. `test_gemini.py` is a standalone check for Gemini API access and is separate from the main Groq-backed analysis flow.
+## Roadmap
 
-## How The Analysis Flow Works
+- [ ] Rate limiting on analysis requests
+- [ ] Save reports from the server-side cache instead of form fields
+- [ ] Timeouts and friendlier error messages for model calls
+- [ ] Delete saved reports
+- [ ] Upload a CV as PDF or DOCX
+- [ ] Schema validation for model output
+- [ ] Clickable learning-resource links in gap pathways
+- [ ] "Try with sample data" button
+- [ ] Privacy page explaining what's stored and sent to the model
+- [ ] Export a report as PDF
 
-1. The form submits CV text, job description text, and job title to the root URL.
-2. The app stores the request in the `GapAnalysis` model with a `pending` status.
-3. Helper functions trim the inputs down to the most relevant sections.
-4. The trimmed text is sent to Groq using a JSON-focused prompt.
-5. The response is parsed, stored, and rendered in the results view.
+## Privacy note
 
-## Data Model
-
-`GapAnalysis` stores:
-
-- `cv_text` and `jd_text` for the original input
-- `job_title` for context
-- `status` with `pending`, `complete`, or `failed`
-- `result` as structured JSON from the model
-- `match_score` as a numeric summary of fit
-- `created_at` for timestamping analyses
-
-## Deploying To Vercel
-
-Vercel detects the Django project and serves `core/wsgi.py` as a function, so no
-`vercel.json` is required. Two things about the environment matter:
-
-- `.python-version` pins the minor version (`3.12`), not a patch release. Pinning
-  an exact patch such as `3.12.8` fails the build with
-  `No interpreter found for Python 3.12.8`, because uv only carries the latest
-  patch of each minor in its download list.
-- Vercel's filesystem is read only and each function instance is separate, so the
-  default SQLite database cannot be used. `DATABASE_URL` must point at a hosted
-  Postgres database, and settings raise `ImproperlyConfigured` on Vercel if it is
-  missing rather than silently falling back to SQLite.
-
-Set these environment variables on the Vercel project:
-
-```env
-SECRET_KEY=your-secret-key
-GROQ_API_KEY=your-groq-api-key
-DATABASE_URL=postgresql://user:password@host:5432/dbname
-```
-
-Leave `DEBUG` unset in production. `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`
-already accept `*.vercel.app` along with the `VERCEL_URL` and
-`VERCEL_PROJECT_PRODUCTION_URL` values Vercel injects, so preview deployments
-work without further changes.
-
-Migrations do not run during a Vercel build. Apply them yourself against the same
-database before the first request:
-
-```bash
-DATABASE_URL=... python manage.py migrate
-```
-
-That also creates the `analysis_cache` table the unsaved-result cache needs.
-
-## Notes
-
-- The app logs extraction summaries in the console when Django logging is enabled.
-- If `GROQ_API_KEY` is missing, the analysis request will fail cleanly and the results page will show the error payload.
-- `DATABASE_URL` overrides the default SQLite database when present, and is required on Vercel.
+When you run an analysis, the CV and job description text are sent to the [Groq API](https://groq.com/privacy-policy/) to generate the report. Unsaved results expire from the cache after one hour. Saved reports stay in the database until you delete them. Don't paste anything you aren't comfortable sending to a third-party model provider.
 
 ## License
 
-No license has been added yet. Add one before distributing the project publicly.
+Released under the [MIT License](LICENSE).
+
+> Reports are generated by a language model and can be wrong. Check anything you plan to act on.
