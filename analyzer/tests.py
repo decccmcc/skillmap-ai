@@ -6,7 +6,7 @@ from django.core.cache import cache
 from django.test import Client, SimpleTestCase, TestCase
 from django.urls import reverse
 
-from .helpers import extract_cv_summary
+from .helpers import extract_cv_summary, extract_jd_summary, parse_json_response
 from .models import GapAnalysis
 
 
@@ -70,11 +70,6 @@ SAMPLE_ANALYSES = [
 ]
 
 
-class _FakeResponse:
-    def __init__(self, text):
-        self.text = text
-
-
 class _FakeMessage:
     def __init__(self, content):
         self.content = content
@@ -89,19 +84,6 @@ class _FakeCompletionResponse:
     """Mock for Groq chat.completions.create() response"""
     def __init__(self, content):
         self.choices = [_FakeChoice(content)]
-
-
-class _FakeClient:
-    """Mock for Gemini client (legacy, kept for compatibility)"""
-    class _Models:
-        def __init__(self, text):
-            self._text = text
-
-        def generate_content(self, model, contents):
-            return _FakeResponse(self._text)
-
-    def __init__(self, text):
-        self.models = self._Models(text)
 
 
 class _FakeGroqClient:
@@ -134,7 +116,7 @@ def _fake_json_result(score, label):
                     'jd_says': 'Needs additional tool familiarity',
                     'cv_says': None,
                     'overlap_note': 'Limited direct evidence in CV',
-                    'learning': 'https://example.com/resource',
+                    'learning_pathway': 'https://example.com/resource',
                 }
             ],
             'matches': [
@@ -149,7 +131,7 @@ def _fake_json_result(score, label):
 
 
 class AnalyzeViewTests(TestCase):
-    def test_sample_payloads_can_be_reproduced(self):
+    def test_sample_round_trip(self):
         for sample in SAMPLE_ANALYSES:
             fake_text = _fake_json_result(
                 sample['expected_score'],
@@ -177,11 +159,11 @@ class AnalyzeViewTests(TestCase):
             self.assertEqual(analysis.jd_text, sample['jd_text'])
             self.assertIn('summary', analysis.result)
 
-    def test_analyze_results_redirects_when_cache_is_empty(self):
+    def test_expired_token_redirects(self):
         response = self.client.get(reverse('analyze_results', kwargs={'token': 'does-not-exist'}))
         self.assertRedirects(response, reverse('analyze'))
 
-    def test_results_page_is_not_viewable_from_a_different_browser_session(self):
+    def test_other_session_blocked(self):
         sample = SAMPLE_ANALYSES[0]
         fake_text = _fake_json_result(sample['expected_score'], sample['name'])
         with patch('analyzer.views.groq_client', _FakeGroqClient(fake_text)):
@@ -198,7 +180,7 @@ class AnalyzeViewTests(TestCase):
         response = other_browser.get(post_response.url)
         self.assertRedirects(response, reverse('analyze'))
 
-    def test_refresh_of_results_page_does_not_call_llm_again(self):
+    def test_refresh_skips_llm(self):
         sample = SAMPLE_ANALYSES[0]
         fake_text = _fake_json_result(sample['expected_score'], sample['name'])
         fake_client = _FakeGroqClient(fake_text)
@@ -219,7 +201,7 @@ class AnalyzeViewTests(TestCase):
 
         self.assertEqual(create_spy.call_count, 1)
 
-    def test_malformed_llm_response_still_reaches_results_via_cache(self):
+    def test_malformed_json(self):
         with patch('analyzer.views.groq_client', _FakeGroqClient('not valid json')):
             response = self.client.post(
                 reverse('analyze'),
@@ -237,7 +219,7 @@ class AnalyzeViewTests(TestCase):
         self.assertEqual(analysis.result['error'], 'json_decode_error')
         self.assertFalse(GapAnalysis.objects.exists())
 
-    def test_oversized_input_is_rejected_without_calling_llm(self):
+    def test_oversized_input(self):
         from analyzer.views import MAX_INPUT_CHARS
 
         with patch('analyzer.views.groq_client', _FakeGroqClient('')) as mock_client, \
@@ -258,7 +240,7 @@ class AnalyzeViewTests(TestCase):
         self.assertEqual(analysis.result['error'], 'input_too_long')
         self.assertEqual(len(analysis.cv_text), MAX_INPUT_CHARS)
 
-    def test_concurrent_submissions_do_not_overwrite_each_other(self):
+    def test_concurrent_submissions(self):
         sample_a, sample_b = SAMPLE_ANALYSES[0], SAMPLE_ANALYSES[1]
 
         with patch('analyzer.views.groq_client', _FakeGroqClient(_fake_json_result(sample_a['expected_score'], sample_a['name']))):
@@ -291,9 +273,82 @@ class AnalyzeViewTests(TestCase):
         self.assertEqual(page_b.context['analysis'].job_title, sample_b['job_title'])
         self.assertEqual(page_b.context['analysis'].match_score, sample_b['expected_score'])
 
+    def test_score_out_of_range(self):
+        with patch('analyzer.views.groq_client', _FakeGroqClient(_fake_json_result(150, 'bad score'))):
+            response = self.client.post(
+                reverse('analyze'),
+                {'job_title': 'Bad score', 'cv_text': 'cv', 'jd_text': 'jd'},
+                follow=True,
+            )
+
+        analysis = response.context['analysis']
+        self.assertEqual(analysis.status, 'complete')
+        self.assertIsNone(analysis.match_score)
+
+    def test_missing_api_key(self):
+        with patch('analyzer.views.groq_client', None):
+            response = self.client.post(
+                reverse('analyze'),
+                {'job_title': 'No key', 'cv_text': 'cv', 'jd_text': 'jd'},
+                follow=True,
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['analysis'].status, 'failed')
+
+
+class OwnershipTests(TestCase):
+    """Saved reports hold personal data, so every route must be owner-only."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username='owner', password='pw12345')
+        self.other = User.objects.create_user(username='other', password='pw12345')
+        self.analysis = GapAnalysis.objects.create(
+            user=self.owner, cv_text='owner cv', jd_text='owner jd',
+            job_title='Owner role', status='complete', result={'summary': 's'},
+            match_score=70,
+        )
+
+    def test_owner_can_view(self):
+        self.client.force_login(self.owner)
+        response = self.client.get(reverse('results', kwargs={'pk': self.analysis.pk}))
+        self.assertEqual(response.status_code, 200)
+
+    def test_other_user_404(self):
+        self.client.force_login(self.other)
+        response = self.client.get(reverse('results', kwargs={'pk': self.analysis.pk}))
+        self.assertEqual(response.status_code, 404)
+
+    def test_anonymous_redirected(self):
+        url = reverse('results', kwargs={'pk': self.analysis.pk})
+        response = self.client.get(url)
+        self.assertRedirects(response, f"{reverse('account_login')}?next={url}", fetch_redirect_response=False)
+
+    def test_history_own_only(self):
+        GapAnalysis.objects.create(
+            user=self.other, cv_text='cv', jd_text='jd', job_title='Other role',
+            status='complete', result={},
+        )
+        self.client.force_login(self.owner)
+        response = self.client.get(reverse('history'))
+        self.assertEqual(list(response.context['analyses']), [self.analysis])
+
+    def test_history_login_required(self):
+        response = self.client.get(reverse('history'))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse('account_login'), response.url)
+
+    def test_save_login_required(self):
+        response = self.client.post(reverse('save_analysis'), {
+            'cv_text': 'cv', 'jd_text': 'jd', 'result_json': '{}', 'match_score': '50',
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse('account_login'), response.url)
+        self.assertEqual(GapAnalysis.objects.count(), 1)
+
 
 class SaveAnalysisViewTests(TestCase):
-    def test_save_persists_the_cache_backed_result_for_logged_in_user(self):
+    def test_save_persists(self):
         user = User.objects.create_user(username='tester', password='pw12345')
         self.client.force_login(user)
 
@@ -367,7 +422,7 @@ class ExtractCvSummaryTests(SimpleTestCase):
             self.fail(_extraction_report(cv, extracted, missing))
         return extracted
 
-    def test_prose_sentence_is_not_mistaken_for_a_section_header(self):
+    def test_prose_not_header(self):
         """A sentence that mentions 'experience' is content, not a header."""
         cv = (
             'Jane Doe\n'
@@ -376,7 +431,7 @@ class ExtractCvSummaryTests(SimpleTestCase):
         )
         self.assertSurvives(cv, '5 years', 'Senior Data Analyst')
 
-    def test_words_merely_containing_a_header_pattern_survive(self):
+    def test_header_substring(self):
         """'framework' and 'network' contain 'work' but are not headers."""
         cv = (
             'Jane Doe\n'
@@ -386,7 +441,7 @@ class ExtractCvSummaryTests(SimpleTestCase):
         )
         self.assertSurvives(cv, 'frameworks', 'network', 'stakeholders')
 
-    def test_skip_patterns_do_not_match_inside_longer_words(self):
+    def test_skip_substring(self):
         """'applying' contains 'apply', but is not application boilerplate."""
         cv = (
             'Jane Doe\n'
@@ -395,7 +450,7 @@ class ExtractCvSummaryTests(SimpleTestCase):
         )
         self.assertSurvives(cv, 'machine learning')
 
-    def test_a_cv_without_section_headers_keeps_more_than_six_lines(self):
+    def test_no_headers(self):
         """Unsectioned CVs fall in the default bucket, which is capped short."""
         cv = (
             'Reduced monthly close from 10 days to 4.\n'
@@ -409,7 +464,7 @@ class ExtractCvSummaryTests(SimpleTestCase):
         )
         self.assertSurvives(cv, 'quarterly results', 'churn model')
 
-    def test_real_section_headers_still_route_their_contents(self):
+    def test_headers_route(self):
         """The behaviour the extractor was written for must keep working."""
         cv = (
             'PROFILE\n'
@@ -421,3 +476,57 @@ class ExtractCvSummaryTests(SimpleTestCase):
         )
         extracted = self.assertSurvives(cv, 'SQL', 'Python', 'Tableau')
         self.assertIn('Skills:', extracted)
+
+
+class ExtractJdSummaryTests(SimpleTestCase):
+    def test_sections_routed(self):
+        jd = (
+            'Requirements\n'
+            'Strong SQL\n'
+            'Python for analysis\n'
+            'Nice to have\n'
+            'dbt experience\n'
+            'Join our friendly team today'
+        )
+        extracted = extract_jd_summary(jd)
+        self.assertIn('Requires: Strong SQL Python for analysis', extracted)
+        self.assertIn('Nice-to-have: dbt experience', extracted)
+        self.assertNotIn('friendly team', extracted)
+
+    def test_responsibilities_kept(self):
+        jd = 'Responsibilities\nBuild weekly KPI dashboards\nRequirements\nSQL'
+        extracted = extract_jd_summary(jd)
+        self.assertIn('Responsibilities: Build weekly KPI dashboards', extracted)
+        self.assertIn('Requires: SQL', extracted)
+
+
+class ParseJsonResponseTests(SimpleTestCase):
+    def test_plain_json(self):
+        self.assertEqual(parse_json_response('{"match_score": 50}'), {'match_score': 50})
+
+    def test_code_fence(self):
+        self.assertEqual(parse_json_response('```json\n{"a": 1}\n```'), {'a': 1})
+
+    def test_prose_wrapped(self):
+        self.assertEqual(parse_json_response('Here you go: {"a": 1} Hope that helps.'), {'a': 1})
+
+    def test_response_object(self):
+        class _Msg:
+            content = '{"a": 1}'
+
+        class _Choice:
+            message = _Msg()
+
+        class _Resp:
+            text = None
+            choices = [_Choice()]
+
+        self.assertEqual(parse_json_response(_Resp()), {'a': 1})
+
+    def test_invalid_json(self):
+        with self.assertRaises(json.JSONDecodeError):
+            parse_json_response('not json at all')
+
+    def test_empty_response(self):
+        with self.assertRaises(ValueError):
+            parse_json_response('   ')
