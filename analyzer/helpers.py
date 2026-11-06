@@ -52,8 +52,33 @@ def _normalize_lines(text):
     return [line.strip() for line in text.split('\n') if line.strip()]
 
 
-def _contains_any(line_lower, patterns):
-    return any(pattern in line_lower for pattern in patterns)
+def _matches_stem(line_lower, pattern):
+    """Match a section-header pattern at the start of a word.
+
+    Header patterns are stems: 'require' has to catch "Requirements", 'skill'
+    has to catch "Skills". So the match is anchored to a word boundary but left
+    free to run on into the rest of the word. Anchoring matters because a plain
+    substring test fires on 'work' inside "framework" and "network", which then
+    deletes the line as if it were a heading.
+    """
+    return re.search(rf'\b{re.escape(pattern)}', line_lower) is not None
+
+
+def _matches_word(line_lower, pattern):
+    """Match a skip pattern as a whole word, allowing a plural.
+
+    Skip patterns are complete words rather than stems, so 'apply' must catch
+    "please apply" without also deleting "Applying machine learning to...".
+    """
+    return re.search(rf'\b{re.escape(pattern)}s?\b', line_lower) is not None
+
+
+def _contains_any_stem(line_lower, patterns):
+    return any(_matches_stem(line_lower, pattern) for pattern in patterns)
+
+
+def _contains_any_word(line_lower, patterns):
+    return any(_matches_word(line_lower, pattern) for pattern in patterns)
 
 
 def _is_header_like_line(line_lower):
@@ -67,7 +92,7 @@ def _is_header_like_line(line_lower):
 def _is_header_match(line_lower, patterns):
     if not _is_header_like_line(line_lower):
         return False
-    return _contains_any(line_lower, patterns)
+    return _contains_any_stem(line_lower, patterns)
 
 
 def _log_extraction(name, original_text, extracted_text):
@@ -101,28 +126,42 @@ def extract_cv_summary(cv_text):
     lines = _normalize_lines(cv_text)
     sections = {'summary': [], 'experience': [], 'skills': [], 'education': []}
     current_section = 'summary'
+    saw_header = False
 
     for line in lines:
         line_lower = line.lower()
 
-        if _contains_any(line_lower, CV_SECTION_HEADERS['skills']):
+        # Headers are matched the same guarded way the JD side matches them: a
+        # line only counts as a heading if it also reads like one. Without that
+        # check a sentence such as "5 years of experience building dashboards"
+        # is read as an "Experience" heading and dropped.
+        if _is_header_match(line_lower, CV_SECTION_HEADERS['skills']):
             current_section = 'skills'
+            saw_header = True
             continue
-        if _contains_any(line_lower, CV_SECTION_HEADERS['experience']):
+        if _is_header_match(line_lower, CV_SECTION_HEADERS['experience']):
             current_section = 'experience'
+            saw_header = True
             continue
-        if _contains_any(line_lower, CV_SECTION_HEADERS['education']):
+        if _is_header_match(line_lower, CV_SECTION_HEADERS['education']):
             current_section = 'education'
+            saw_header = True
             continue
 
-        if _contains_any(line_lower, CV_SKIP_PATTERNS):
+        if _contains_any_word(line_lower, CV_SKIP_PATTERNS):
             continue
 
         sections[current_section].append(line)
 
     result = []
     if sections['summary']:
-        result.append(' '.join(sections['summary'][:6])[:700])
+        # With headings present this bucket holds a profile blurb, so a short
+        # budget is right. With none, it holds the whole CV and a blurb-sized
+        # cap would silently discard everything past the sixth line.
+        if saw_header:
+            result.append(' '.join(sections['summary'][:6])[:700])
+        else:
+            result.append(' '.join(sections['summary'][:40])[:2400])
     if sections['experience']:
         result.append(f"Experience: {' '.join(sections['experience'][:16])[:1400]}")
     if sections['skills']:
@@ -174,7 +213,7 @@ def extract_jd_summary(jd_text):
             current_section = 'responsibilities'
             continue
 
-        if _contains_any(line_lower, JD_SKIP_PATTERNS):
+        if _contains_any_word(line_lower, JD_SKIP_PATTERNS):
             continue
 
         if in_essential_section:

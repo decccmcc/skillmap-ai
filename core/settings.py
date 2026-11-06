@@ -194,6 +194,11 @@ STORAGES = {
     },
 }
 
+# Manifest storage above needs the staticfiles.json that `collectstatic` writes,
+# and that file is a gitignored build artifact. The test runner swaps in plain
+# static storage so the suite runs from a clean checkout with no build step.
+TEST_RUNNER = 'core.runner.SkillmapTestRunner'
+
 SITE_ID = 1
 
 LOGIN_URL = '/accounts/login/'
