@@ -11,15 +11,19 @@
       the gaps that matter most, and the evidence behind every skill it counts as a match.</p>
   </header>
 
-  <form method="post" class="card" data-analyze-form>
+  <form method="post" class="card" enctype="multipart/form-data" data-analyze-form>
     {% csrf_token %}
     <div class="card__body compose">
+      {% if error %}
+        <p class="notice notice--error" role="alert">{{ error }}</p>
+      {% endif %}
+
       <div>
         <label class="field__label" for="job_title">
           Job title
           <span class="field__hint">Optional</span>
         </label>
-        <input class="input" id="job_title" name="job_title" type="text" placeholder="Data Analyst, Commercial Insight">
+        <input class="input" id="job_title" name="job_title" type="text" value="{{ values.job_title }}" placeholder="Data Analyst, Commercial Insight">
       </div>
 
       <div class="compose__pair">
@@ -28,8 +32,15 @@
             Your CV
             <span class="field__hint" data-counter-for="cv_text">0 / 20,000</span>
           </label>
-          <textarea class="textarea" id="cv_text" name="cv_text" rows="12" required
-            maxlength="20000" placeholder="Paste the full text of your CV"></textarea>
+          <textarea class="textarea" id="cv_text" name="cv_text" rows="12"
+            maxlength="20000" placeholder="Paste the full text of your CV, or upload a file below">{{ values.cv_text }}</textarea>
+          <div class="upload">
+            <label class="upload__label" for="cv_file">Or upload your CV</label>
+            <input class="upload__input" id="cv_file" name="cv_file" type="file"
+              accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+              aria-describedby="cv_file_hint">
+            <p class="upload__hint" id="cv_file_hint">PDF, Word (.docx) or .txt, up to 4 MB. A file replaces any pasted text.</p>
+          </div>
         </div>
 
         <div>
@@ -38,7 +49,7 @@
             <span class="field__hint" data-counter-for="jd_text">0 / 20,000</span>
           </label>
           <textarea class="textarea" id="jd_text" name="jd_text" rows="12" required
-            maxlength="20000" placeholder="Paste the full job description"></textarea>
+            maxlength="20000" placeholder="Paste the full job description">{{ values.jd_text }}</textarea>
         </div>
       </div>
     </div>

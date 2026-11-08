@@ -11,6 +11,7 @@ from groq import Groq
 
 from .helpers import extract_cv_summary, extract_jd_summary, parse_json_response
 from .models import GapAnalysis
+from .uploads import UploadError, extract_text_from_upload
 
 load_dotenv()
 
@@ -42,92 +43,92 @@ For each gap's learning_pathway, name specific, well-known resources (for exampl
 # took ~30s and overflowed the context window on longer CVs.
 
 
-def analyze(request):
-    if request.method == 'POST':
-        cv = request.POST.get('cv_text', '')
-        jd = request.POST.get('jd_text', '')
-        title = request.POST.get('job_title', '')
+def _run_analysis(cv, jd, title):
+    """Call the model and return the analysis as a dict ready for the cache."""
+    base = {'job_title': title, 'cv_text': cv, 'jd_text': jd, 'match_score': None}
 
-        if len(cv) > MAX_INPUT_CHARS or len(jd) > MAX_INPUT_CHARS:
-            analysis = SimpleNamespace(
-                pk=None, job_title=title, status='failed',
-                result={
-                    'error': 'input_too_long',
-                    'message': f'CV and job description text must each be under {MAX_INPUT_CHARS:,} characters.',
-                },
-                match_score=None, result_json='',
-                cv_text=cv[:MAX_INPUT_CHARS], jd_text=jd[:MAX_INPUT_CHARS],
-            )
-        else:
+    try:
+        if groq_client is None:
+            raise ValueError('GROQ_API_KEY is not set')
+
+        cv_summary = extract_cv_summary(cv)
+        jd_summary = extract_jd_summary(jd)
+
+        response = groq_client.chat.completions.create(
+            model="openai/gpt-oss-120b",
+            messages=[{"role": "user", "content": PROMPT.format(cv=cv_summary, jd=jd_summary)}],
+        )
+
+        try:
+            data = parse_json_response(response)
+        except json.JSONDecodeError as jde:
+            raw = getattr(response, 'text', None) or getattr(response, 'content', None)
             try:
-                if groq_client is None:
-                    raise ValueError('GROQ_API_KEY is not set')
+                raw = raw or response.choices[0].message.content
+            except Exception:
+                raw = raw or ''
+            return {**base, 'status': 'failed',
+                    'result': {'error': 'json_decode_error', 'message': str(jde), 'raw': raw}}
+        except ValueError as ve:
+            raw = getattr(response, 'text', None) or getattr(response, 'content', None) or ''
+            return {**base, 'status': 'failed',
+                    'result': {'error': 'empty_response', 'message': str(ve), 'raw': raw}}
 
-                cv_summary = extract_cv_summary(cv)
-                jd_summary = extract_jd_summary(jd)
+        try:
+            score = int(data.get("match_score"))
+            score = score if 0 <= score <= 100 else None
+        except (TypeError, ValueError):
+            score = None
+        return {**base, 'status': 'complete', 'result': data, 'match_score': score}
 
-                response = groq_client.chat.completions.create(
-                    model="openai/gpt-oss-120b",
-                    messages=[{"role": "user", "content": PROMPT.format(cv=cv_summary, jd=jd_summary)}],
-                )
+    except Exception as e:
+        return {**base, 'status': 'failed', 'result': {'error': str(e)}}
 
-                try:
-                    data = parse_json_response(response)
-                except json.JSONDecodeError as jde:
-                    raw = getattr(response, 'text', None) or getattr(response, 'content', None)
-                    try:
-                        raw = raw or response.choices[0].message.content
-                    except Exception:
-                        raw = raw or ''
-                    analysis = SimpleNamespace(
-                        pk=None, job_title=title, status='failed',
-                        result={'error': 'json_decode_error', 'message': str(jde), 'raw': raw},
-                        match_score=None, result_json='', cv_text=cv, jd_text=jd,
-                    )
-                except ValueError as ve:
-                    raw = getattr(response, 'text', None) or getattr(response, 'content', None) or ''
-                    analysis = SimpleNamespace(
-                        pk=None, job_title=title, status='failed',
-                        result={'error': 'empty_response', 'message': str(ve), 'raw': raw},
-                        match_score=None, result_json='', cv_text=cv, jd_text=jd,
-                    )
-                else:
-                    match_score = data.get("match_score")
-                    try:
-                        score = int(match_score)
-                        score = score if 0 <= score <= 100 else None
-                    except (TypeError, ValueError):
-                        score = None
 
-                    analysis = SimpleNamespace(
-                        pk=None, job_title=title, status='complete',
-                        result=data, match_score=score,
-                        result_json=json.dumps(data), cv_text=cv, jd_text=jd,
-                    )
+def _form_error(request, message, values, status=400):
+    return render(request, 'analyzer/analyze.html',
+                  {'error': message, 'values': values}, status=status)
 
-            except Exception as e:
-                analysis = SimpleNamespace(
-                    pk=None, job_title=title, status='failed',
-                    result={'error': str(e)},
-                    match_score=None, result_json='', cv_text=cv, jd_text=jd,
-                )
 
-        if not request.session.session_key:
-            request.session.save()
+def analyze(request):
+    if request.method != 'POST':
+        return render(request, 'analyzer/analyze.html')
 
-        token = secrets.token_urlsafe(6)
-        cache.set(f'analysis:{token}', {
-            'job_title': analysis.job_title,
-            'status': analysis.status,
-            'result': analysis.result,
-            'match_score': analysis.match_score,
-            'cv_text': analysis.cv_text,
-            'jd_text': analysis.jd_text,
-            'owner_session_key': request.session.session_key,
-        }, timeout=ANALYSIS_CACHE_TIMEOUT)
-        return redirect('analyze_results', token=token)
+    cv = request.POST.get('cv_text', '')
+    jd = request.POST.get('jd_text', '')
+    title = request.POST.get('job_title', '')
+    values = {'cv_text': cv, 'jd_text': jd, 'job_title': title}
 
-    return render(request, 'analyzer/analyze.html')
+    upload = request.FILES.get('cv_file')
+    if upload:
+        try:
+            # An uploaded file takes priority over any pasted text.
+            cv = extract_text_from_upload(upload)
+        except UploadError as e:
+            return _form_error(request, str(e), values)
+
+    if not cv.strip() or not jd.strip():
+        return _form_error(request, 'Add your CV (paste it or upload a file) and the job description.', values)
+
+    if len(cv) > MAX_INPUT_CHARS or len(jd) > MAX_INPUT_CHARS:
+        analysis = {
+            'job_title': title, 'status': 'failed', 'match_score': None,
+            'result': {
+                'error': 'input_too_long',
+                'message': f'CV and job description text must each be under {MAX_INPUT_CHARS:,} characters.',
+            },
+            'cv_text': cv[:MAX_INPUT_CHARS], 'jd_text': jd[:MAX_INPUT_CHARS],
+        }
+    else:
+        analysis = _run_analysis(cv, jd, title)
+
+    if not request.session.session_key:
+        request.session.save()
+
+    token = secrets.token_urlsafe(6)
+    cache.set(f'analysis:{token}', {**analysis, 'owner_session_key': request.session.session_key},
+              timeout=ANALYSIS_CACHE_TIMEOUT)
+    return redirect('analyze_results', token=token)
 
 
 def analyze_results(request, token):

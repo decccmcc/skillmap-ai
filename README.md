@@ -5,7 +5,7 @@
 ![Django](https://img.shields.io/badge/django-6.0-092E20?logo=django&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Paste a CV and a job description. Get a match score, the skill gaps that matter, and a route to close each one.**
+**Paste or upload a CV, add a job description. Get a match score, the skill gaps that matter, and a route to close each one.**
 
 Skillmap AI is a Django web app that compares a CV against a job description with a large language model. Instead of keyword counting, it checks each requirement against the evidence in the CV. It returns a structured report: an overall score, gaps graded by severity with a learning pathway for each, and the matches it found, with the evidence behind them.
 
@@ -36,6 +36,7 @@ Skillmap AI is a Django web app that compares a CV against a job description wit
 
 ## Features
 
+- **Upload or paste your CV.** PDF, Word (.docx) and .txt files are supported
 - **Match score (0–100)** with a band label (strong, good, partial, weak)
 - **Gaps graded by severity** (critical, moderate, minor). Each one shows what the job description asks for, what the CV shows, and a learning pathway with a rough timescale
 - **Evidence-backed matches** that say *how* the CV demonstrates each skill, graded as strong or partial
@@ -49,7 +50,8 @@ Skillmap AI is a Django web app that compares a CV against a job description wit
 
 ```mermaid
 flowchart LR
-    A[User pastes CV + JD] --> B[Validate input<br/>≤ 20,000 chars each]
+    A[User pastes or uploads CV + JD] --> U[Extract text from file<br/>PDF / DOCX / TXT]
+    U --> B[Validate input<br/>≤ 20,000 chars each]
     B --> C[Extract relevant sections<br/>helpers.py]
     C --> D[Groq LLM<br/>structured JSON prompt]
     D --> E[Parse JSON<br/>fence-tolerant]
@@ -59,7 +61,7 @@ flowchart LR
     H --> I[History]
 ```
 
-1. The form posts the CV text, the job description text and an optional job title.
+1. The form posts the CV (pasted text or an uploaded file), the job description and an optional job title. An uploaded file is converted to text and replaces any pasted text.
 2. `extract_cv_summary` and `extract_jd_summary` keep the skills, experience, education, requirements and responsibilities, and drop boilerplate such as culture blurbs and application instructions.
 3. The trimmed text goes to a Groq-hosted model with a prompt that asks for a fixed JSON shape.
 4. `parse_json_response` strips code fences and pulls out the JSON object, even when the model wraps it in prose.
@@ -77,6 +79,7 @@ flowchart LR
 | Database | SQLite locally, PostgreSQL in production (via `dj-database-url`) |
 | Cache | Django database cache (temporary unsaved results) |
 | Static files | WhiteNoise with compressed, hashed assets |
+| File parsing | `pypdf` (PDF), `python-docx` (Word) |
 | Frontend | Django templates, hand-written CSS, a small vanilla JS file |
 | Hosting | Vercel (serverless) or any WSGI host via Gunicorn (`Procfile`) |
 | CI | GitHub Actions |
@@ -136,6 +139,7 @@ The tests use a fake Groq client, so they never call the real API and don't need
 - the analyze → cache → results flow, including refreshing the results page without calling the model again
 - results being private to the browser session that created them
 - malformed and oversized input
+- CV uploads: PDF, DOCX (including tables) and TXT, plus unsupported, corrupt, empty and oversized files
 - concurrent submissions not overwriting each other
 - saving a report for a logged-in user
 - the extraction helpers' handling of headings, prose, and words that merely contain a heading keyword
@@ -169,6 +173,7 @@ The `Procfile` (`web: gunicorn core.wsgi`) works on Heroku-style platforms. Set 
 ## Design decisions
 
 - **Unsaved results live in the cache, not the session.** A full CV and report can be tens of kilobytes. Keeping them in the cache, with a 1-hour expiry, stops personal data from piling up in session rows. Each entry records the session key that created it, and any other browser is redirected away.
+- **Uploads are bounded before they are parsed.** Files are limited to 4 MB (under Vercel's 4.5 MB request limit) and PDFs to 10 pages. Word files are checked for their uncompressed size first, since a `.docx` is a zip archive that could expand enormously. Any parser failure becomes a friendly message, never a server error.
 - **No live web search in the model call.** Groq's `browser_search` tool was tried, to get working links for learning resources. It ran a search for every gap, and each result added page content to the context: about 15 searches and 200k prompt tokens per analysis, around 30 seconds, and context-length errors on longer CVs. Without it, an analysis uses a few thousand tokens and takes a few seconds. Pathways name their resources instead of linking to them, because URLs written from memory are often broken.
 - **Only reports you choose to save are stored.** Nothing is written to `GapAnalysis` until a logged-in user saves the report.
 - **Ownership is checked in every query.** Saved reports are always fetched with `user=request.user`, so guessing a report ID returns a 404, not someone else's CV.
@@ -183,6 +188,7 @@ skillmap-ai/
 ├── core/                 # Project settings, URLs, WSGI, custom test runner
 ├── analyzer/             # Main app
 │   ├── helpers.py        # CV/JD extraction and JSON parsing
+│   ├── uploads.py        # PDF/DOCX/TXT upload → text, with size limits
 │   ├── views.py          # analyze, results, save, history (+ the LLM prompt)
 │   ├── models.py         # GapAnalysis
 │   ├── templatetags/     # Score band filters
@@ -199,9 +205,9 @@ skillmap-ai/
 
 - [ ] Rate limiting on analysis requests
 - [ ] Save reports from the server-side cache instead of form fields
+- [x] Upload a CV as PDF or DOCX
 - [ ] Timeouts and friendlier error messages for model calls
 - [ ] Delete saved reports
-- [ ] Upload a CV as PDF or DOCX
 - [ ] Schema validation for model output
 - [ ] Verified learning-resource links (look up and check URLs on the server, not with model-side search)
 - [ ] "Try with sample data" button
@@ -210,7 +216,7 @@ skillmap-ai/
 
 ## Privacy note
 
-When you run an analysis, the CV and job description text are sent to the [Groq API](https://groq.com/privacy-policy/) to generate the report. Unsaved results expire from the cache after one hour. Saved reports stay in the database until you delete them. Don't paste anything you aren't comfortable sending to a third-party model provider.
+Uploaded files are read in memory to extract their text and are never stored. When you run an analysis, the CV and job description text are sent to the [Groq API](https://groq.com/privacy-policy/) to generate the report. Unsaved results expire from the cache after one hour. Saved reports stay in the database until you delete them. Don't paste anything you aren't comfortable sending to a third-party model provider.
 
 ## License
 

@@ -1,8 +1,10 @@
+import io
 import json
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, SimpleTestCase, TestCase
 from django.urls import reverse
 
@@ -384,6 +386,120 @@ class SaveAnalysisViewTests(TestCase):
         self.assertEqual(obj.cv_text, sample['cv_text'])
         self.assertEqual(obj.jd_text, sample['jd_text'])
         self.assertEqual(obj.match_score, sample['expected_score'])
+
+
+def _make_pdf(text):
+    """Build a minimal one-page PDF containing `text`, for upload tests."""
+    content = f'BT /F1 12 Tf 72 720 Td ({text}) Tj ET'.encode()
+    objects = [
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R '
+        b'/Resources << /Font << /F1 5 0 R >> >> >>',
+        b'<< /Length %d >>\nstream\n' % len(content) + content + b'\nendstream',
+        b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ]
+    out = b'%PDF-1.4\n'
+    offsets = []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b'%d 0 obj\n' % number + body + b'\nendobj\n'
+    xref_at = len(out)
+    out += b'xref\n0 %d\n0000000000 65535 f \n' % (len(objects) + 1)
+    for offset in offsets:
+        out += b'%010d 00000 n \n' % offset
+    out += b'trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n' % (len(objects) + 1, xref_at)
+    return out
+
+
+def _make_docx(*paragraphs, table_row=None):
+    from docx import Document
+
+    document = Document()
+    for paragraph in paragraphs:
+        document.add_paragraph(paragraph)
+    if table_row:
+        table = document.add_table(rows=1, cols=len(table_row))
+        for cell, value in zip(table.rows[0].cells, table_row):
+            cell.text = value
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+class CvUploadTests(TestCase):
+    """An uploaded CV file is turned into text and used in place of pasted text."""
+
+    def _post(self, upload, cv_text=''):
+        fake = _FakeGroqClient(_fake_json_result(70, 'upload'))
+        with patch('analyzer.views.groq_client', fake), \
+                patch.object(fake.chat.completions, 'create', wraps=fake.chat.completions.create) as spy:
+            response = self.client.post(reverse('analyze'), {
+                'job_title': 'Analyst', 'cv_text': cv_text, 'jd_text': 'Requires SQL',
+                'cv_file': upload,
+            })
+        return response, spy
+
+    def _cached_cv(self, response):
+        return cache.get(f'analysis:{_token_from_redirect_url(response.url)}')['cv_text']
+
+    def test_pdf_upload(self):
+        upload = SimpleUploadedFile('cv.pdf', _make_pdf('Senior SQL Analyst'), content_type='application/pdf')
+        response, _ = self._post(upload)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('Senior SQL Analyst', self._cached_cv(response))
+
+    def test_docx_upload_includes_tables(self):
+        data = _make_docx('Jane Doe', 'Built Power BI dashboards', table_row=['Python', '5 years'])
+        upload = SimpleUploadedFile('cv.docx', data)
+        response, _ = self._post(upload)
+        cv = self._cached_cv(response)
+        self.assertIn('Built Power BI dashboards', cv)
+        self.assertIn('Python | 5 years', cv)
+
+    def test_txt_upload(self):
+        upload = SimpleUploadedFile('cv.txt', 'Skills: SQL, dbt'.encode())
+        response, _ = self._post(upload)
+        self.assertEqual(self._cached_cv(response), 'Skills: SQL, dbt')
+
+    def test_file_replaces_pasted_text(self):
+        upload = SimpleUploadedFile('cv.txt', b'From the file')
+        response, _ = self._post(upload, cv_text='From the textarea')
+        self.assertEqual(self._cached_cv(response), 'From the file')
+
+    def test_unsupported_type_rejected(self):
+        response, spy = self._post(SimpleUploadedFile('cv.exe', b'MZ...'))
+        self.assertEqual(response.status_code, 400)
+        self.assertContains(response, 'Upload a PDF', status_code=400)
+        self.assertEqual(spy.call_count, 0)
+
+    def test_corrupt_pdf_rejected(self):
+        response, spy = self._post(SimpleUploadedFile('cv.pdf', b'not really a pdf'))
+        self.assertContains(response, 'PDF could not be read', status_code=400)
+        self.assertEqual(spy.call_count, 0)
+
+    def test_corrupt_docx_rejected(self):
+        response, _ = self._post(SimpleUploadedFile('cv.docx', b'not a zip'))
+        self.assertContains(response, 'Word file could not be read', status_code=400)
+
+    def test_empty_text_rejected(self):
+        response, _ = self._post(SimpleUploadedFile('cv.txt', b'   \n  '))
+        self.assertContains(response, 'No text could be read', status_code=400)
+
+    def test_oversized_file_rejected(self):
+        with patch('analyzer.uploads.MAX_UPLOAD_BYTES', 10):
+            response, spy = self._post(SimpleUploadedFile('cv.txt', b'x' * 11))
+        self.assertContains(response, 'Files must be under', status_code=400)
+        self.assertEqual(spy.call_count, 0)
+
+    def test_missing_cv_rejected(self):
+        response = self.client.post(reverse('analyze'), {'cv_text': '  ', 'jd_text': 'Requires SQL'})
+        self.assertContains(response, 'Add your CV', status_code=400)
+
+    def test_form_keeps_values_on_error(self):
+        response, _ = self._post(SimpleUploadedFile('cv.exe', b'x'), cv_text='')
+        self.assertContains(response, 'Requires SQL', status_code=400)
+        self.assertContains(response, 'value="Analyst"', status_code=400)
 
 
 def _extraction_report(cv, extracted, missing):
