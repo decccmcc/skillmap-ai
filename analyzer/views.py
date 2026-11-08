@@ -26,7 +26,7 @@ PROMPT = """Return valid JSON matching this CV to the JD:
 {{
   "match_score": 0-100,
   "summary": "2 sentences",
-  "gaps": [{{"skill": "name", "severity": "critical|moderate|minor", "jd_says": "requirement", "cv_says": "null|value", "overlap_note": "reasoning", "learning_pathway": "Pathway to learn this skill (with amount of time to learn and links to quality resources if possible.)"}}],
+  "gaps": [{{"skill": "name", "severity": "critical|moderate|minor", "jd_says": "requirement", "cv_says": "null|value", "overlap_note": "reasoning", "learning_pathway": "Pathway to learn this skill, with a rough time to learn and named quality resources"}}],
   "matches": [{{"skill": "name", "confidence": "strong|partial", "how": "evidence"}}]
 }}
 
@@ -34,7 +34,12 @@ CV: {cv}
 
 JD: {jd}
 If information is missing, use null values but maintain the JSON structure. Focus on the most relevant skills and gaps. If the supplied information is insufficient to determine a match score, return 0 with an appropriate summary and no matches or gaps.
-For each gap's learning_pathway, use the browser_search tool to find at least one real, currently working URL to a quality learning resource (official docs, a reputable course, etc.) instead of guessing a URL from memory. Only search when there are gaps that need a learning resource."""
+For each gap's learning_pathway, name specific, well-known resources (for example the official documentation or a reputable course, by name and provider) but do not include URLs."""
+
+# The model is called without tools. Groq's browser_search was tried for real
+# resource links, but it ran a search per gap and each search adds page content
+# to the context: about 15 searches and 200k prompt tokens per analysis, which
+# took ~30s and overflowed the context window on longer CVs.
 
 
 def analyze(request):
@@ -64,8 +69,6 @@ def analyze(request):
                 response = groq_client.chat.completions.create(
                     model="openai/gpt-oss-120b",
                     messages=[{"role": "user", "content": PROMPT.format(cv=cv_summary, jd=jd_summary)}],
-                    tools=[{"type": "browser_search"}],
-                    tool_choice="auto",
                 )
 
                 try:

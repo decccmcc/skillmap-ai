@@ -169,6 +169,7 @@ The `Procfile` (`web: gunicorn core.wsgi`) works on Heroku-style platforms. Set 
 ## Design decisions
 
 - **Unsaved results live in the cache, not the session.** A full CV and report can be tens of kilobytes. Keeping them in the cache, with a 1-hour expiry, stops personal data from piling up in session rows. Each entry records the session key that created it, and any other browser is redirected away.
+- **No live web search in the model call.** Groq's `browser_search` tool was tried, to get working links for learning resources. It ran a search for every gap, and each result added page content to the context: about 15 searches and 200k prompt tokens per analysis, around 30 seconds, and context-length errors on longer CVs. Without it, an analysis uses a few thousand tokens and takes a few seconds. Pathways name their resources instead of linking to them, because URLs written from memory are often broken.
 - **Only reports you choose to save are stored.** Nothing is written to `GapAnalysis` until a logged-in user saves the report.
 - **Ownership is checked in every query.** Saved reports are always fetched with `user=request.user`, so guessing a report ID returns a 404, not someone else's CV.
 - **Inputs are trimmed before the model call.** The extractors keep the sections that carry evidence or requirements. Heading matching is anchored to word boundaries, so "framework" isn't mistaken for a "work" heading, and a sentence like "5 years of experience…" isn't treated as an "Experience" heading.
@@ -202,7 +203,7 @@ skillmap-ai/
 - [ ] Delete saved reports
 - [ ] Upload a CV as PDF or DOCX
 - [ ] Schema validation for model output
-- [ ] Clickable learning-resource links in gap pathways
+- [ ] Verified learning-resource links (look up and check URLs on the server, not with model-side search)
 - [ ] "Try with sample data" button
 - [ ] Privacy page explaining what's stored and sent to the model
 - [ ] Export a report as PDF
