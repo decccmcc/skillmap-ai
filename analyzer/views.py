@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_POST
 from dotenv import load_dotenv
 from groq import Groq
 
@@ -22,6 +23,10 @@ groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
 # result don't sit indefinitely in a session row; each entry expires on its own.
 ANALYSIS_CACHE_TIMEOUT = 60 * 60  # 1 hour
 MAX_INPUT_CHARS = 20000
+
+# Session key listing the cache tokens this browser created, newest last.
+OWNED_TOKENS_SESSION_KEY = 'analysis_tokens'
+MAX_OWNED_TOKENS = 20
 
 PROMPT = """Return valid JSON matching this CV to the JD:
 {{
@@ -85,6 +90,25 @@ def _run_analysis(cv, jd, title):
         return {**base, 'status': 'failed', 'result': {'error': str(e)}}
 
 
+def _remember_token(request, token):
+    """Record that this browser session created the analysis under `token`.
+
+    Ownership lives in the session data rather than comparing session keys,
+    because logging in rotates the session key but keeps its data. That lets
+    someone run an analysis, log in, and still save it.
+    """
+    tokens = request.session.get(OWNED_TOKENS_SESSION_KEY, [])
+    tokens.append(token)
+    request.session[OWNED_TOKENS_SESSION_KEY] = tokens[-MAX_OWNED_TOKENS:]
+
+
+def _owned_cached_analysis(request, token):
+    """Return the cached analysis for `token` if this session created it, else None."""
+    if token not in request.session.get(OWNED_TOKENS_SESSION_KEY, []):
+        return None
+    return cache.get(f'analysis:{token}')
+
+
 def _form_error(request, message, values, status=400):
     return render(request, 'analyzer/analyze.html',
                   {'error': message, 'values': values}, status=status)
@@ -122,12 +146,9 @@ def analyze(request):
     else:
         analysis = _run_analysis(cv, jd, title)
 
-    if not request.session.session_key:
-        request.session.save()
-
-    token = secrets.token_urlsafe(6)
-    cache.set(f'analysis:{token}', {**analysis, 'owner_session_key': request.session.session_key},
-              timeout=ANALYSIS_CACHE_TIMEOUT)
+    token = secrets.token_urlsafe(16)
+    cache.set(f'analysis:{token}', analysis, timeout=ANALYSIS_CACHE_TIMEOUT)
+    _remember_token(request, token)
     return redirect('analyze_results', token=token)
 
 
@@ -135,8 +156,8 @@ def analyze_results(request, token):
     '''
     Display the results of the analysis cached under this token, only if this
     browser's session is the one that created it.'''
-    analysis_data = cache.get(f'analysis:{token}')
-    if not analysis_data or analysis_data.get('owner_session_key') != request.session.session_key:
+    analysis_data = _owned_cached_analysis(request, token)
+    if not analysis_data:
         return redirect('analyze')
 
     analysis = SimpleNamespace(
@@ -145,45 +166,43 @@ def analyze_results(request, token):
         status=analysis_data.get('status'),
         result=analysis_data.get('result'),
         match_score=analysis_data.get('match_score'),
-        result_json=json.dumps(analysis_data.get('result', {})),
         cv_text=analysis_data.get('cv_text', ''),
         jd_text=analysis_data.get('jd_text', ''),
     )
 
-    return render(request, 'analyzer/results.html', {'analysis': analysis})
+    return render(request, 'analyzer/results.html', {'analysis': analysis, 'token': token})
 
-    
+
 @login_required
+@require_POST
 def save_analysis(request):
-    if request.method == 'POST':
-        cv = request.POST.get('cv_text', '')
-        jd = request.POST.get('jd_text', '')
-        title = request.POST.get('job_title', '')
-        result_json = request.POST.get('result_json', '')
-        match_score_raw = request.POST.get('match_score', '')
+    """Persist a cached analysis for the logged-in user.
 
-        try:
-            result = json.loads(result_json)
-        except (json.JSONDecodeError, ValueError):
-            result = {}
+    Only the token comes from the browser. Everything stored is read from the
+    server-side cache, so the saved report is exactly what the model returned.
+    """
+    token = request.POST.get('token', '')
+    analysis_data = _owned_cached_analysis(request, token)
+    if not analysis_data or analysis_data.get('status') != 'complete':
+        return redirect('analyze')
 
-        try:
-            score = int(match_score_raw)
-            score = score if 0 <= score <= 100 else None
-        except (TypeError, ValueError):
-            score = None
+    obj = GapAnalysis.objects.create(
+        user=request.user,
+        cv_text=analysis_data.get('cv_text', ''),
+        jd_text=analysis_data.get('jd_text', ''),
+        job_title=analysis_data.get('job_title', ''),
+        status='complete',
+        result=analysis_data.get('result'),
+        match_score=analysis_data.get('match_score'),
+    )
 
-        obj = GapAnalysis.objects.create(
-            user=request.user,
-            cv_text=cv,
-            jd_text=jd,
-            job_title=title,
-            status='complete',
-            result=result,
-            match_score=score,
-        )
-        return redirect('results', pk=obj.pk)
-    return redirect('analyze')
+    # One save per analysis: drop it from the cache so a double-click or a
+    # resubmitted form can't create duplicate rows.
+    cache.delete(f'analysis:{token}')
+    tokens = request.session.get(OWNED_TOKENS_SESSION_KEY, [])
+    request.session[OWNED_TOKENS_SESSION_KEY] = [t for t in tokens if t != token]
+
+    return redirect('results', pk=obj.pk)
 
 
 @login_required

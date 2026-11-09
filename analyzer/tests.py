@@ -341,51 +341,112 @@ class OwnershipTests(TestCase):
         self.assertIn(reverse('account_login'), response.url)
 
     def test_save_login_required(self):
-        response = self.client.post(reverse('save_analysis'), {
-            'cv_text': 'cv', 'jd_text': 'jd', 'result_json': '{}', 'match_score': '50',
-        })
+        response = self.client.post(reverse('save_analysis'), {'token': 'anything'})
         self.assertEqual(response.status_code, 302)
         self.assertIn(reverse('account_login'), response.url)
         self.assertEqual(GapAnalysis.objects.count(), 1)
 
 
 class SaveAnalysisViewTests(TestCase):
+    """Saving reads everything from the server-side cache; only a token is posted."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='tester', password='a-long-test-password')
+        self.sample = SAMPLE_ANALYSES[0]
+
+    def _run(self, client=None, response_text=None):
+        client = client or self.client
+        text = response_text or _fake_json_result(self.sample['expected_score'], self.sample['name'])
+        with patch('analyzer.views.groq_client', _FakeGroqClient(text)):
+            response = client.post(reverse('analyze'), {
+                'job_title': self.sample['job_title'],
+                'cv_text': self.sample['cv_text'],
+                'jd_text': self.sample['jd_text'],
+            })
+        return _token_from_redirect_url(response.url)
+
     def test_save_persists(self):
-        user = User.objects.create_user(username='tester', password='pw12345')
-        self.client.force_login(user)
+        self.client.force_login(self.user)
+        token = self._run()
 
-        sample = SAMPLE_ANALYSES[0]
-        fake_text = _fake_json_result(sample['expected_score'], sample['name'])
-        with patch('analyzer.views.groq_client', _FakeGroqClient(fake_text)):
-            post_response = self.client.post(
-                reverse('analyze'),
-                {
-                    'job_title': sample['job_title'],
-                    'cv_text': sample['cv_text'],
-                    'jd_text': sample['jd_text'],
-                },
-            )
+        response = self.client.post(reverse('save_analysis'), {'token': token})
 
-        token = _token_from_redirect_url(post_response.url)
-        cached_analysis = cache.get(f'analysis:{token}')
-
-        response = self.client.post(
-            reverse('save_analysis'),
-            {
-                'job_title': cached_analysis['job_title'],
-                'cv_text': cached_analysis['cv_text'],
-                'jd_text': cached_analysis['jd_text'],
-                'result_json': json.dumps(cached_analysis['result']),
-                'match_score': cached_analysis['match_score'],
-            },
-        )
-
-        obj = GapAnalysis.objects.latest('id')
+        obj = GapAnalysis.objects.get()
         self.assertRedirects(response, reverse('results', kwargs={'pk': obj.pk}))
-        self.assertEqual(obj.user, user)
-        self.assertEqual(obj.cv_text, sample['cv_text'])
-        self.assertEqual(obj.jd_text, sample['jd_text'])
-        self.assertEqual(obj.match_score, sample['expected_score'])
+        self.assertEqual(obj.user, self.user)
+        self.assertEqual(obj.cv_text, self.sample['cv_text'])
+        self.assertEqual(obj.jd_text, self.sample['jd_text'])
+        self.assertEqual(obj.match_score, self.sample['expected_score'])
+
+    def test_tampered_fields_ignored(self):
+        """Fields posted alongside the token must not reach the database."""
+        self.client.force_login(self.user)
+        token = self._run()
+
+        self.client.post(reverse('save_analysis'), {
+            'token': token,
+            'match_score': '100',
+            'result_json': json.dumps({'summary': 'forged'}),
+            'cv_text': 'forged cv',
+        })
+
+        obj = GapAnalysis.objects.get()
+        self.assertEqual(obj.match_score, self.sample['expected_score'])
+        self.assertNotEqual(obj.result.get('summary'), 'forged')
+        self.assertEqual(obj.cv_text, self.sample['cv_text'])
+
+    def test_other_users_token_rejected(self):
+        """A token from another browser session can't be saved by someone else."""
+        token = self._run(client=Client())
+
+        self.client.force_login(self.user)
+        response = self.client.post(reverse('save_analysis'), {'token': token})
+
+        self.assertRedirects(response, reverse('analyze'))
+        self.assertFalse(GapAnalysis.objects.exists())
+
+    def test_unknown_token_rejected(self):
+        self.client.force_login(self.user)
+        response = self.client.post(reverse('save_analysis'), {'token': 'does-not-exist'})
+        self.assertRedirects(response, reverse('analyze'))
+        self.assertFalse(GapAnalysis.objects.exists())
+
+    def test_failed_analysis_not_saved(self):
+        self.client.force_login(self.user)
+        token = self._run(response_text='not valid json')
+
+        self.client.post(reverse('save_analysis'), {'token': token})
+
+        self.assertFalse(GapAnalysis.objects.exists())
+
+    def test_double_save_creates_one_row(self):
+        self.client.force_login(self.user)
+        token = self._run()
+
+        self.client.post(reverse('save_analysis'), {'token': token})
+        self.client.post(reverse('save_analysis'), {'token': token})
+
+        self.assertEqual(GapAnalysis.objects.count(), 1)
+
+    def test_save_after_logging_in(self):
+        """Run anonymously, log in, then save: login rotates the session key."""
+        token = self._run()
+
+        self.client.post(reverse('account_login'), {
+            'login': 'tester', 'password': 'a-long-test-password',
+        })
+        self.assertEqual(self.client.get(reverse('history')).status_code, 200)
+
+        response = self.client.post(reverse('save_analysis'), {'token': token})
+
+        obj = GapAnalysis.objects.get()
+        self.assertRedirects(response, reverse('results', kwargs={'pk': obj.pk}))
+        self.assertEqual(obj.user, self.user)
+
+    def test_save_requires_post(self):
+        self.client.force_login(self.user)
+        response = self.client.get(reverse('save_analysis'))
+        self.assertEqual(response.status_code, 405)
 
 
 def _make_pdf(text):

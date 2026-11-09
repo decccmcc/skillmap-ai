@@ -66,7 +66,7 @@ flowchart LR
 3. The trimmed text goes to a Groq-hosted model with a prompt that asks for a fixed JSON shape.
 4. `parse_json_response` strips code fences and pulls out the JSON object, even when the model wraps it in prose.
 5. The result is held in the cache under a random token, tied to the browser session that created it, and shown on the results page.
-6. A logged-in user can save the report. It is then stored as a `GapAnalysis` row linked to their account.
+6. A logged-in user can save the report. The save posts only the token, and the server copies the cached result into a `GapAnalysis` row, so the stored report is exactly what the model returned and is linked to their account.
 
 ## Tech stack
 
@@ -140,6 +140,7 @@ The tests use a fake Groq client, so they never call the real API and don't need
 - results being private to the browser session that created them
 - malformed and oversized input
 - CV uploads: PDF, DOCX (including tables) and TXT, plus unsupported, corrupt, empty and oversized files
+- saving: only the token is trusted, forged fields are ignored, other sessions' tokens are rejected, failed reports can't be saved, a double-click saves once, and saving still works after logging in
 - concurrent submissions not overwriting each other
 - saving a report for a logged-in user
 - the extraction helpers' handling of headings, prose, and words that merely contain a heading keyword
@@ -172,7 +173,9 @@ The `Procfile` (`web: gunicorn core.wsgi`) works on Heroku-style platforms. Set 
 
 ## Design decisions
 
-- **Unsaved results live in the cache, not the session.** A full CV and report can be tens of kilobytes. Keeping them in the cache, with a 1-hour expiry, stops personal data from piling up in session rows. Each entry records the session key that created it, and any other browser is redirected away.
+- **Unsaved results live in the cache, not the session.** A full CV and report can be tens of kilobytes. Keeping them in the cache, with a 1-hour expiry, stops personal data from piling up in session rows. Each entry can only be opened by the browser session that created it; any other browser is redirected away.
+- **Saving trusts nothing from the browser.** The save form posts a single token. The CV, job description, score and result are all read from the server-side cache, so a user can't edit the page and save a report with a forged score. Each cached analysis can be saved once, which also stops duplicate rows from a double-click.
+- **Result ownership survives logging in.** The tokens a browser created are kept in its session data. Login rotates the session key but keeps the data, so you can run an analysis anonymously, log in, and still save it.
 - **Uploads are bounded before they are parsed.** Files are limited to 4 MB (under Vercel's 4.5 MB request limit) and PDFs to 10 pages. Word files are checked for their uncompressed size first, since a `.docx` is a zip archive that could expand enormously. Any parser failure becomes a friendly message, never a server error.
 - **No live web search in the model call.** Groq's `browser_search` tool was tried, to get working links for learning resources. It ran a search for every gap, and each result added page content to the context: about 15 searches and 200k prompt tokens per analysis, around 30 seconds, and context-length errors on longer CVs. Without it, an analysis uses a few thousand tokens and takes a few seconds. Pathways name their resources instead of linking to them, because URLs written from memory are often broken.
 - **Only reports you choose to save are stored.** Nothing is written to `GapAnalysis` until a logged-in user saves the report.
@@ -204,7 +207,7 @@ skillmap-ai/
 ## Roadmap
 
 - [ ] Rate limiting on analysis requests
-- [ ] Save reports from the server-side cache instead of form fields
+- [x] Save reports from the server-side cache instead of form fields
 - [x] Upload a CV as PDF or DOCX
 - [ ] Timeouts and friendlier error messages for model calls
 - [ ] Delete saved reports
