@@ -141,6 +141,16 @@ CACHES = {
 }
 
 
+# Analysis rate limits: (requests, window in seconds). Each analysis is a paid
+# model call, so anonymous visitors get a tighter cap than signed-in users.
+ANALYSIS_RATE_LIMITS = {
+    'user': (15, 60 * 60),
+    'anonymous': (5, 60 * 60),
+}
+# Behind Vercel, REMOTE_ADDR is the proxy; Vercel sets X-Real-IP itself, so it
+# can be trusted there. Elsewhere a client could forge the header.
+RATELIMIT_TRUST_PROXY_HEADER = IS_VERCEL
+
 # Password validation
 # https://docs.djangoproject.com/en/6.0/ref/settings/#auth-password-validators
 

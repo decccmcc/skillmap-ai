@@ -5,11 +5,12 @@ from unittest.mock import patch
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import Client, SimpleTestCase, TestCase
+from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
 from .helpers import extract_cv_summary, extract_jd_summary, parse_json_response
 from .models import GapAnalysis
+from .ratelimit import client_ip
 
 
 SAMPLE_ANALYSES = [
@@ -561,6 +562,55 @@ class CvUploadTests(TestCase):
         response, _ = self._post(SimpleUploadedFile('cv.exe', b'x'), cv_text='')
         self.assertContains(response, 'Requires SQL', status_code=400)
         self.assertContains(response, 'value="Analyst"', status_code=400)
+
+
+@override_settings(ANALYSIS_RATE_LIMITS={'user': (2, 3600), 'anonymous': (1, 3600)})
+class RateLimitTests(TestCase):
+    def _post(self, client=None, cv='cv text', **extra):
+        client = client or self.client
+        fake = _FakeGroqClient(_fake_json_result(60, 'limit'))
+        with patch('analyzer.views.groq_client', fake), \
+                patch.object(fake.chat.completions, 'create', wraps=fake.chat.completions.create) as spy:
+            response = client.post(reverse('analyze'), {'cv_text': cv, 'jd_text': 'jd text'}, **extra)
+        return response, spy.call_count
+
+    def test_anonymous_limit(self):
+        first, _ = self._post()
+        second, calls = self._post()
+        self.assertEqual(first.status_code, 302)
+        self.assertEqual(second.status_code, 429)
+        self.assertContains(second, 'analysis limit', status_code=429)
+        self.assertEqual(calls, 0)
+
+    def test_user_limit_is_per_account(self):
+        user = User.objects.create_user(username='a', password='pw12345')
+        self.client.force_login(user)
+        self.assertEqual(self._post()[0].status_code, 302)
+        self.assertEqual(self._post()[0].status_code, 302)
+        self.assertEqual(self._post()[0].status_code, 429)
+
+        other = Client()
+        other.force_login(User.objects.create_user(username='b', password='pw12345'))
+        self.assertEqual(self._post(client=other)[0].status_code, 302)
+
+    def test_rejected_input_not_counted(self):
+        """Requests that never reach the model shouldn't use up the quota."""
+        from analyzer.views import MAX_INPUT_CHARS
+
+        self._post(cv='x' * (MAX_INPUT_CHARS + 1))
+        self.client.post(reverse('analyze'), {'cv_text': '', 'jd_text': 'jd'})
+        self.assertEqual(self._post()[0].status_code, 302)
+
+    def test_proxy_header_ignored_by_default(self):
+        """Without the trust setting, a forged X-Real-IP can't dodge the limit."""
+        self._post(HTTP_X_REAL_IP='1.1.1.1')
+        response, _ = self._post(HTTP_X_REAL_IP='2.2.2.2')
+        self.assertEqual(response.status_code, 429)
+
+    def test_proxy_header_trusted_when_enabled(self):
+        with self.settings(RATELIMIT_TRUST_PROXY_HEADER=True):
+            request = RequestFactory().get('/', HTTP_X_REAL_IP='203.0.113.9', REMOTE_ADDR='10.0.0.1')
+            self.assertEqual(client_ip(request), '203.0.113.9')
 
 
 def _extraction_report(cv, extracted, missing):

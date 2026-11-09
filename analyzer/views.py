@@ -12,6 +12,7 @@ from groq import Groq
 
 from .helpers import extract_cv_summary, extract_jd_summary, parse_json_response
 from .models import GapAnalysis
+from .ratelimit import check_and_consume
 from .uploads import UploadError, extract_text_from_upload
 
 load_dotenv()
@@ -144,6 +145,15 @@ def analyze(request):
             'cv_text': cv[:MAX_INPUT_CHARS], 'jd_text': jd[:MAX_INPUT_CHARS],
         }
     else:
+        # Only requests that would reach the model count against the limit.
+        allowed, retry_after = check_and_consume(request)
+        if not allowed:
+            minutes = max(1, round(retry_after / 60))
+            return _form_error(
+                request,
+                f'You have reached the analysis limit. Try again in about {minutes} minute{"s" if minutes != 1 else ""}.',
+                values, status=429,
+            )
         analysis = _run_analysis(cv, jd, title)
 
     token = secrets.token_urlsafe(16)
