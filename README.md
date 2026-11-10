@@ -141,13 +141,15 @@ The tests use a fake Groq client, so they never call the real API and don't need
 
 - the analyze → cache → results flow, including refreshing the results page without calling the model again
 - results being private to the browser session that created them
-- malformed and oversized input
+- malformed and oversized input, out-of-range scores, and a missing API key
 - CV uploads: PDF, DOCX (including tables) and TXT, plus unsupported, corrupt, empty and oversized files
 - saving: only the token is trusted, forged fields are ignored, other sessions' tokens are rejected, failed reports can't be saved, a double-click saves once, and saving still works after logging in
 - rate limits per IP and per account, rejected input not counting, and forged proxy headers being ignored
 - concurrent submissions not overwriting each other
 - saving a report for a logged-in user
-- the extraction helpers' handling of headings, prose, and words that merely contain a heading keyword
+- ownership: another user gets a 404 for your report, history lists only your own, and saving or viewing history requires login
+- the CV and JD extraction helpers' handling of headings, prose, boilerplate, and words that merely contain a heading keyword
+- JSON parsing of plain, code-fenced, prose-wrapped, invalid and empty model responses
 
 A custom test runner ([core/runner.py](core/runner.py)) swaps in plain static storage, so the suite runs from a clean checkout with no `collectstatic` step.
 
