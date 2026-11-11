@@ -152,18 +152,14 @@
       {% if user.is_authenticated %}
         <form method="post" action="{% url 'save_analysis' %}">
           {% csrf_token %}
-          <input type="hidden" name="cv_text" value="{{ analysis.cv_text }}">
-          <input type="hidden" name="jd_text" value="{{ analysis.jd_text }}">
-          <input type="hidden" name="job_title" value="{{ analysis.job_title }}">
-          <input type="hidden" name="result_json" value="{{ analysis.result_json }}">
-          <input type="hidden" name="match_score" value="{{ analysis.match_score }}">
+          <input type="hidden" name="token" value="{{ token }}">
           <button type="submit" class="btn btn--primary">Save to history</button>
         </form>
       {% endif %}
     {% endif %}
     <a class="btn btn--secondary" href="{% url 'analyze' %}">Run another analysis</a>
     {% if not analysis.pk and not analysis.result.error and not user.is_authenticated %}
-      <p class="actions__note"><a href="{% url 'account_login' %}">Log in</a> to save this report to your history.</p>
+      <p class="actions__note"><a href="{% url 'account_login' %}?next={{ request.path|urlencode }}">Log in</a> to save this report to your history.</p>
     {% endif %}
   </div>
 </div>

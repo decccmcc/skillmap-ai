@@ -1,13 +1,16 @@
+import io
 import json
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core.cache import cache
-from django.test import Client, SimpleTestCase, TestCase
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
 from .helpers import extract_cv_summary, extract_jd_summary, parse_json_response
 from .models import GapAnalysis
+from .ratelimit import client_ip
 
 
 SAMPLE_ANALYSES = [
@@ -339,51 +342,275 @@ class OwnershipTests(TestCase):
         self.assertIn(reverse('account_login'), response.url)
 
     def test_save_login_required(self):
-        response = self.client.post(reverse('save_analysis'), {
-            'cv_text': 'cv', 'jd_text': 'jd', 'result_json': '{}', 'match_score': '50',
-        })
+        response = self.client.post(reverse('save_analysis'), {'token': 'anything'})
         self.assertEqual(response.status_code, 302)
         self.assertIn(reverse('account_login'), response.url)
         self.assertEqual(GapAnalysis.objects.count(), 1)
 
 
 class SaveAnalysisViewTests(TestCase):
+    """Saving reads everything from the server-side cache; only a token is posted."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='tester', password='a-long-test-password')
+        self.sample = SAMPLE_ANALYSES[0]
+
+    def _run(self, client=None, response_text=None):
+        client = client or self.client
+        text = response_text or _fake_json_result(self.sample['expected_score'], self.sample['name'])
+        with patch('analyzer.views.groq_client', _FakeGroqClient(text)):
+            response = client.post(reverse('analyze'), {
+                'job_title': self.sample['job_title'],
+                'cv_text': self.sample['cv_text'],
+                'jd_text': self.sample['jd_text'],
+            })
+        return _token_from_redirect_url(response.url)
+
     def test_save_persists(self):
-        user = User.objects.create_user(username='tester', password='pw12345')
-        self.client.force_login(user)
+        self.client.force_login(self.user)
+        token = self._run()
 
-        sample = SAMPLE_ANALYSES[0]
-        fake_text = _fake_json_result(sample['expected_score'], sample['name'])
-        with patch('analyzer.views.groq_client', _FakeGroqClient(fake_text)):
-            post_response = self.client.post(
-                reverse('analyze'),
-                {
-                    'job_title': sample['job_title'],
-                    'cv_text': sample['cv_text'],
-                    'jd_text': sample['jd_text'],
-                },
-            )
+        response = self.client.post(reverse('save_analysis'), {'token': token})
 
-        token = _token_from_redirect_url(post_response.url)
-        cached_analysis = cache.get(f'analysis:{token}')
-
-        response = self.client.post(
-            reverse('save_analysis'),
-            {
-                'job_title': cached_analysis['job_title'],
-                'cv_text': cached_analysis['cv_text'],
-                'jd_text': cached_analysis['jd_text'],
-                'result_json': json.dumps(cached_analysis['result']),
-                'match_score': cached_analysis['match_score'],
-            },
-        )
-
-        obj = GapAnalysis.objects.latest('id')
+        obj = GapAnalysis.objects.get()
         self.assertRedirects(response, reverse('results', kwargs={'pk': obj.pk}))
-        self.assertEqual(obj.user, user)
-        self.assertEqual(obj.cv_text, sample['cv_text'])
-        self.assertEqual(obj.jd_text, sample['jd_text'])
-        self.assertEqual(obj.match_score, sample['expected_score'])
+        self.assertEqual(obj.user, self.user)
+        self.assertEqual(obj.cv_text, self.sample['cv_text'])
+        self.assertEqual(obj.jd_text, self.sample['jd_text'])
+        self.assertEqual(obj.match_score, self.sample['expected_score'])
+
+    def test_tampered_fields_ignored(self):
+        """Fields posted alongside the token must not reach the database."""
+        self.client.force_login(self.user)
+        token = self._run()
+
+        self.client.post(reverse('save_analysis'), {
+            'token': token,
+            'match_score': '100',
+            'result_json': json.dumps({'summary': 'forged'}),
+            'cv_text': 'forged cv',
+        })
+
+        obj = GapAnalysis.objects.get()
+        self.assertEqual(obj.match_score, self.sample['expected_score'])
+        self.assertNotEqual(obj.result.get('summary'), 'forged')
+        self.assertEqual(obj.cv_text, self.sample['cv_text'])
+
+    def test_other_users_token_rejected(self):
+        """A token from another browser session can't be saved by someone else."""
+        token = self._run(client=Client())
+
+        self.client.force_login(self.user)
+        response = self.client.post(reverse('save_analysis'), {'token': token})
+
+        self.assertRedirects(response, reverse('analyze'))
+        self.assertFalse(GapAnalysis.objects.exists())
+
+    def test_unknown_token_rejected(self):
+        self.client.force_login(self.user)
+        response = self.client.post(reverse('save_analysis'), {'token': 'does-not-exist'})
+        self.assertRedirects(response, reverse('analyze'))
+        self.assertFalse(GapAnalysis.objects.exists())
+
+    def test_failed_analysis_not_saved(self):
+        self.client.force_login(self.user)
+        token = self._run(response_text='not valid json')
+
+        self.client.post(reverse('save_analysis'), {'token': token})
+
+        self.assertFalse(GapAnalysis.objects.exists())
+
+    def test_double_save_creates_one_row(self):
+        self.client.force_login(self.user)
+        token = self._run()
+
+        self.client.post(reverse('save_analysis'), {'token': token})
+        self.client.post(reverse('save_analysis'), {'token': token})
+
+        self.assertEqual(GapAnalysis.objects.count(), 1)
+
+    def test_save_after_logging_in(self):
+        """Run anonymously, log in, then save: login rotates the session key."""
+        token = self._run()
+
+        self.client.post(reverse('account_login'), {
+            'login': 'tester', 'password': 'a-long-test-password',
+        })
+        self.assertEqual(self.client.get(reverse('history')).status_code, 200)
+
+        response = self.client.post(reverse('save_analysis'), {'token': token})
+
+        obj = GapAnalysis.objects.get()
+        self.assertRedirects(response, reverse('results', kwargs={'pk': obj.pk}))
+        self.assertEqual(obj.user, self.user)
+
+    def test_save_requires_post(self):
+        self.client.force_login(self.user)
+        response = self.client.get(reverse('save_analysis'))
+        self.assertEqual(response.status_code, 405)
+
+
+def _make_pdf(text):
+    """Build a minimal one-page PDF containing `text`, for upload tests."""
+    content = f'BT /F1 12 Tf 72 720 Td ({text}) Tj ET'.encode()
+    objects = [
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R '
+        b'/Resources << /Font << /F1 5 0 R >> >> >>',
+        b'<< /Length %d >>\nstream\n' % len(content) + content + b'\nendstream',
+        b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ]
+    out = b'%PDF-1.4\n'
+    offsets = []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b'%d 0 obj\n' % number + body + b'\nendobj\n'
+    xref_at = len(out)
+    out += b'xref\n0 %d\n0000000000 65535 f \n' % (len(objects) + 1)
+    for offset in offsets:
+        out += b'%010d 00000 n \n' % offset
+    out += b'trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n' % (len(objects) + 1, xref_at)
+    return out
+
+
+def _make_docx(*paragraphs, table_row=None):
+    from docx import Document
+
+    document = Document()
+    for paragraph in paragraphs:
+        document.add_paragraph(paragraph)
+    if table_row:
+        table = document.add_table(rows=1, cols=len(table_row))
+        for cell, value in zip(table.rows[0].cells, table_row):
+            cell.text = value
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+class CvUploadTests(TestCase):
+    """An uploaded CV file is turned into text and used in place of pasted text."""
+
+    def _post(self, upload, cv_text=''):
+        fake = _FakeGroqClient(_fake_json_result(70, 'upload'))
+        with patch('analyzer.views.groq_client', fake), \
+                patch.object(fake.chat.completions, 'create', wraps=fake.chat.completions.create) as spy:
+            response = self.client.post(reverse('analyze'), {
+                'job_title': 'Analyst', 'cv_text': cv_text, 'jd_text': 'Requires SQL',
+                'cv_file': upload,
+            })
+        return response, spy
+
+    def _cached_cv(self, response):
+        return cache.get(f'analysis:{_token_from_redirect_url(response.url)}')['cv_text']
+
+    def test_pdf_upload(self):
+        upload = SimpleUploadedFile('cv.pdf', _make_pdf('Senior SQL Analyst'), content_type='application/pdf')
+        response, _ = self._post(upload)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('Senior SQL Analyst', self._cached_cv(response))
+
+    def test_docx_upload_includes_tables(self):
+        data = _make_docx('Jane Doe', 'Built Power BI dashboards', table_row=['Python', '5 years'])
+        upload = SimpleUploadedFile('cv.docx', data)
+        response, _ = self._post(upload)
+        cv = self._cached_cv(response)
+        self.assertIn('Built Power BI dashboards', cv)
+        self.assertIn('Python | 5 years', cv)
+
+    def test_txt_upload(self):
+        upload = SimpleUploadedFile('cv.txt', 'Skills: SQL, dbt'.encode())
+        response, _ = self._post(upload)
+        self.assertEqual(self._cached_cv(response), 'Skills: SQL, dbt')
+
+    def test_file_replaces_pasted_text(self):
+        upload = SimpleUploadedFile('cv.txt', b'From the file')
+        response, _ = self._post(upload, cv_text='From the textarea')
+        self.assertEqual(self._cached_cv(response), 'From the file')
+
+    def test_unsupported_type_rejected(self):
+        response, spy = self._post(SimpleUploadedFile('cv.exe', b'MZ...'))
+        self.assertEqual(response.status_code, 400)
+        self.assertContains(response, 'Upload a PDF', status_code=400)
+        self.assertEqual(spy.call_count, 0)
+
+    def test_corrupt_pdf_rejected(self):
+        response, spy = self._post(SimpleUploadedFile('cv.pdf', b'not really a pdf'))
+        self.assertContains(response, 'PDF could not be read', status_code=400)
+        self.assertEqual(spy.call_count, 0)
+
+    def test_corrupt_docx_rejected(self):
+        response, _ = self._post(SimpleUploadedFile('cv.docx', b'not a zip'))
+        self.assertContains(response, 'Word file could not be read', status_code=400)
+
+    def test_empty_text_rejected(self):
+        response, _ = self._post(SimpleUploadedFile('cv.txt', b'   \n  '))
+        self.assertContains(response, 'No text could be read', status_code=400)
+
+    def test_oversized_file_rejected(self):
+        with patch('analyzer.uploads.MAX_UPLOAD_BYTES', 10):
+            response, spy = self._post(SimpleUploadedFile('cv.txt', b'x' * 11))
+        self.assertContains(response, 'Files must be under', status_code=400)
+        self.assertEqual(spy.call_count, 0)
+
+    def test_missing_cv_rejected(self):
+        response = self.client.post(reverse('analyze'), {'cv_text': '  ', 'jd_text': 'Requires SQL'})
+        self.assertContains(response, 'Add your CV', status_code=400)
+
+    def test_form_keeps_values_on_error(self):
+        response, _ = self._post(SimpleUploadedFile('cv.exe', b'x'), cv_text='')
+        self.assertContains(response, 'Requires SQL', status_code=400)
+        self.assertContains(response, 'value="Analyst"', status_code=400)
+
+
+@override_settings(ANALYSIS_RATE_LIMITS={'user': (2, 3600), 'anonymous': (1, 3600)})
+class RateLimitTests(TestCase):
+    def _post(self, client=None, cv='cv text', **extra):
+        client = client or self.client
+        fake = _FakeGroqClient(_fake_json_result(60, 'limit'))
+        with patch('analyzer.views.groq_client', fake), \
+                patch.object(fake.chat.completions, 'create', wraps=fake.chat.completions.create) as spy:
+            response = client.post(reverse('analyze'), {'cv_text': cv, 'jd_text': 'jd text'}, **extra)
+        return response, spy.call_count
+
+    def test_anonymous_limit(self):
+        first, _ = self._post()
+        second, calls = self._post()
+        self.assertEqual(first.status_code, 302)
+        self.assertEqual(second.status_code, 429)
+        self.assertContains(second, 'analysis limit', status_code=429)
+        self.assertEqual(calls, 0)
+
+    def test_user_limit_is_per_account(self):
+        user = User.objects.create_user(username='a', password='pw12345')
+        self.client.force_login(user)
+        self.assertEqual(self._post()[0].status_code, 302)
+        self.assertEqual(self._post()[0].status_code, 302)
+        self.assertEqual(self._post()[0].status_code, 429)
+
+        other = Client()
+        other.force_login(User.objects.create_user(username='b', password='pw12345'))
+        self.assertEqual(self._post(client=other)[0].status_code, 302)
+
+    def test_rejected_input_not_counted(self):
+        """Requests that never reach the model shouldn't use up the quota."""
+        from analyzer.views import MAX_INPUT_CHARS
+
+        self._post(cv='x' * (MAX_INPUT_CHARS + 1))
+        self.client.post(reverse('analyze'), {'cv_text': '', 'jd_text': 'jd'})
+        self.assertEqual(self._post()[0].status_code, 302)
+
+    def test_proxy_header_ignored_by_default(self):
+        """Without the trust setting, a forged X-Real-IP can't dodge the limit."""
+        self._post(HTTP_X_REAL_IP='1.1.1.1')
+        response, _ = self._post(HTTP_X_REAL_IP='2.2.2.2')
+        self.assertEqual(response.status_code, 429)
+
+    def test_proxy_header_trusted_when_enabled(self):
+        with self.settings(RATELIMIT_TRUST_PROXY_HEADER=True):
+            request = RequestFactory().get('/', HTTP_X_REAL_IP='203.0.113.9', REMOTE_ADDR='10.0.0.1')
+            self.assertEqual(client_ip(request), '203.0.113.9')
 
 
 def _extraction_report(cv, extracted, missing):

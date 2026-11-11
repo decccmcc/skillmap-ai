@@ -858,6 +858,54 @@ a:hover {
   resize: vertical;
 }
 
+.upload {
+  margin-top: 12px;
+}
+
+.upload__label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.upload__input {
+  display: block;
+  width: 100%;
+  font-family: var(--sans);
+  font-size: 14px;
+  color: var(--text-2);
+}
+
+.upload__input::file-selector-button {
+  margin-right: 12px;
+  padding: 8px 14px;
+  background: var(--surface-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.upload__input::file-selector-button:hover {
+  background: var(--surface-2);
+}
+
+.upload__input:focus-visible {
+  outline: 2px solid var(--line-strong);
+  outline-offset: 3px;
+  border-radius: var(--r-control);
+}
+
+.upload__hint {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
 .compose {
   display: grid;
   gap: 20px;

@@ -27,8 +27,13 @@ TEST_STORAGES = {
     'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
 }
 
-# Loggers that are useful when developing but only noise under test.
-QUIET_UNDER_TEST = ['analyzer.helpers']
+# Loggers that are useful when developing but only noise under test, with the
+# level each is raised to. pypdf warns about the deliberately corrupt PDFs the
+# upload tests feed it.
+QUIET_UNDER_TEST = {
+    'analyzer.helpers': logging.WARNING,
+    'pypdf': logging.ERROR,
+}
 
 
 class SkillmapTestRunner(DiscoverRunner):
@@ -39,10 +44,10 @@ class SkillmapTestRunner(DiscoverRunner):
         self._storages_override.enable()
 
         self._saved_log_levels = {}
-        for name in QUIET_UNDER_TEST:
+        for name, level in QUIET_UNDER_TEST.items():
             logger = logging.getLogger(name)
             self._saved_log_levels[name] = logger.level
-            logger.setLevel(logging.WARNING)
+            logger.setLevel(level)
 
     def teardown_test_environment(self, **kwargs):
         for name, level in self._saved_log_levels.items():

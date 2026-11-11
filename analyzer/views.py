@@ -6,11 +6,14 @@ from types import SimpleNamespace
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_POST
 from dotenv import load_dotenv
 from groq import Groq
 
 from .helpers import extract_cv_summary, extract_jd_summary, parse_json_response
 from .models import GapAnalysis
+from .ratelimit import check_and_consume
+from .uploads import UploadError, extract_text_from_upload
 
 load_dotenv()
 
@@ -22,11 +25,15 @@ groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
 ANALYSIS_CACHE_TIMEOUT = 60 * 60  # 1 hour
 MAX_INPUT_CHARS = 20000
 
+# Session key listing the cache tokens this browser created, newest last.
+OWNED_TOKENS_SESSION_KEY = 'analysis_tokens'
+MAX_OWNED_TOKENS = 20
+
 PROMPT = """Return valid JSON matching this CV to the JD:
 {{
   "match_score": 0-100,
   "summary": "2 sentences",
-  "gaps": [{{"skill": "name", "severity": "critical|moderate|minor", "jd_says": "requirement", "cv_says": "null|value", "overlap_note": "reasoning", "learning_pathway": "Pathway to learn this skill (with amount of time to learn and links to quality resources if possible.)"}}],
+  "gaps": [{{"skill": "name", "severity": "critical|moderate|minor", "jd_says": "requirement", "cv_says": "null|value", "overlap_note": "reasoning", "learning_pathway": "Pathway to learn this skill, with a rough time to learn and named quality resources"}}],
   "matches": [{{"skill": "name", "confidence": "strong|partial", "how": "evidence"}}]
 }}
 
@@ -34,105 +41,133 @@ CV: {cv}
 
 JD: {jd}
 If information is missing, use null values but maintain the JSON structure. Focus on the most relevant skills and gaps. If the supplied information is insufficient to determine a match score, return 0 with an appropriate summary and no matches or gaps.
-For each gap's learning_pathway, use the browser_search tool to find at least one real, currently working URL to a quality learning resource (official docs, a reputable course, etc.) instead of guessing a URL from memory. Only search when there are gaps that need a learning resource."""
+For each gap's learning_pathway, name specific, well-known resources (for example the official documentation or a reputable course, by name and provider) but do not include URLs."""
+
+# The model is called without tools. Groq's browser_search was tried for real
+# resource links, but it ran a search per gap and each search adds page content
+# to the context: about 15 searches and 200k prompt tokens per analysis, which
+# took ~30s and overflowed the context window on longer CVs.
+
+
+def _run_analysis(cv, jd, title):
+    """Call the model and return the analysis as a dict ready for the cache."""
+    base = {'job_title': title, 'cv_text': cv, 'jd_text': jd, 'match_score': None}
+
+    try:
+        if groq_client is None:
+            raise ValueError('GROQ_API_KEY is not set')
+
+        cv_summary = extract_cv_summary(cv)
+        jd_summary = extract_jd_summary(jd)
+
+        response = groq_client.chat.completions.create(
+            model="openai/gpt-oss-120b",
+            messages=[{"role": "user", "content": PROMPT.format(cv=cv_summary, jd=jd_summary)}],
+        )
+
+        try:
+            data = parse_json_response(response)
+        except json.JSONDecodeError as jde:
+            raw = getattr(response, 'text', None) or getattr(response, 'content', None)
+            try:
+                raw = raw or response.choices[0].message.content
+            except Exception:
+                raw = raw or ''
+            return {**base, 'status': 'failed',
+                    'result': {'error': 'json_decode_error', 'message': str(jde), 'raw': raw}}
+        except ValueError as ve:
+            raw = getattr(response, 'text', None) or getattr(response, 'content', None) or ''
+            return {**base, 'status': 'failed',
+                    'result': {'error': 'empty_response', 'message': str(ve), 'raw': raw}}
+
+        try:
+            score = int(data.get("match_score"))
+            score = score if 0 <= score <= 100 else None
+        except (TypeError, ValueError):
+            score = None
+        return {**base, 'status': 'complete', 'result': data, 'match_score': score}
+
+    except Exception as e:
+        return {**base, 'status': 'failed', 'result': {'error': str(e)}}
+
+
+def _remember_token(request, token):
+    """Record that this browser session created the analysis under `token`.
+
+    Ownership lives in the session data rather than comparing session keys,
+    because logging in rotates the session key but keeps its data. That lets
+    someone run an analysis, log in, and still save it.
+    """
+    tokens = request.session.get(OWNED_TOKENS_SESSION_KEY, [])
+    tokens.append(token)
+    request.session[OWNED_TOKENS_SESSION_KEY] = tokens[-MAX_OWNED_TOKENS:]
+
+
+def _owned_cached_analysis(request, token):
+    """Return the cached analysis for `token` if this session created it, else None."""
+    if token not in request.session.get(OWNED_TOKENS_SESSION_KEY, []):
+        return None
+    return cache.get(f'analysis:{token}')
+
+
+def _form_error(request, message, values, status=400):
+    return render(request, 'analyzer/analyze.html',
+                  {'error': message, 'values': values}, status=status)
 
 
 def analyze(request):
-    if request.method == 'POST':
-        cv = request.POST.get('cv_text', '')
-        jd = request.POST.get('jd_text', '')
-        title = request.POST.get('job_title', '')
+    if request.method != 'POST':
+        return render(request, 'analyzer/analyze.html')
 
-        if len(cv) > MAX_INPUT_CHARS or len(jd) > MAX_INPUT_CHARS:
-            analysis = SimpleNamespace(
-                pk=None, job_title=title, status='failed',
-                result={
-                    'error': 'input_too_long',
-                    'message': f'CV and job description text must each be under {MAX_INPUT_CHARS:,} characters.',
-                },
-                match_score=None, result_json='',
-                cv_text=cv[:MAX_INPUT_CHARS], jd_text=jd[:MAX_INPUT_CHARS],
+    cv = request.POST.get('cv_text', '')
+    jd = request.POST.get('jd_text', '')
+    title = request.POST.get('job_title', '')
+    values = {'cv_text': cv, 'jd_text': jd, 'job_title': title}
+
+    upload = request.FILES.get('cv_file')
+    if upload:
+        try:
+            # An uploaded file takes priority over any pasted text.
+            cv = extract_text_from_upload(upload)
+        except UploadError as e:
+            return _form_error(request, str(e), values)
+
+    if not cv.strip() or not jd.strip():
+        return _form_error(request, 'Add your CV (paste it or upload a file) and the job description.', values)
+
+    if len(cv) > MAX_INPUT_CHARS or len(jd) > MAX_INPUT_CHARS:
+        analysis = {
+            'job_title': title, 'status': 'failed', 'match_score': None,
+            'result': {
+                'error': 'input_too_long',
+                'message': f'CV and job description text must each be under {MAX_INPUT_CHARS:,} characters.',
+            },
+            'cv_text': cv[:MAX_INPUT_CHARS], 'jd_text': jd[:MAX_INPUT_CHARS],
+        }
+    else:
+        # Only requests that would reach the model count against the limit.
+        allowed, retry_after = check_and_consume(request)
+        if not allowed:
+            minutes = max(1, round(retry_after / 60))
+            return _form_error(
+                request,
+                f'You have reached the analysis limit. Try again in about {minutes} minute{"s" if minutes != 1 else ""}.',
+                values, status=429,
             )
-        else:
-            try:
-                if groq_client is None:
-                    raise ValueError('GROQ_API_KEY is not set')
+        analysis = _run_analysis(cv, jd, title)
 
-                cv_summary = extract_cv_summary(cv)
-                jd_summary = extract_jd_summary(jd)
-
-                response = groq_client.chat.completions.create(
-                    model="openai/gpt-oss-120b",
-                    messages=[{"role": "user", "content": PROMPT.format(cv=cv_summary, jd=jd_summary)}],
-                    tools=[{"type": "browser_search"}],
-                    tool_choice="auto",
-                )
-
-                try:
-                    data = parse_json_response(response)
-                except json.JSONDecodeError as jde:
-                    raw = getattr(response, 'text', None) or getattr(response, 'content', None)
-                    try:
-                        raw = raw or response.choices[0].message.content
-                    except Exception:
-                        raw = raw or ''
-                    analysis = SimpleNamespace(
-                        pk=None, job_title=title, status='failed',
-                        result={'error': 'json_decode_error', 'message': str(jde), 'raw': raw},
-                        match_score=None, result_json='', cv_text=cv, jd_text=jd,
-                    )
-                except ValueError as ve:
-                    raw = getattr(response, 'text', None) or getattr(response, 'content', None) or ''
-                    analysis = SimpleNamespace(
-                        pk=None, job_title=title, status='failed',
-                        result={'error': 'empty_response', 'message': str(ve), 'raw': raw},
-                        match_score=None, result_json='', cv_text=cv, jd_text=jd,
-                    )
-                else:
-                    match_score = data.get("match_score")
-                    try:
-                        score = int(match_score)
-                        score = score if 0 <= score <= 100 else None
-                    except (TypeError, ValueError):
-                        score = None
-
-                    analysis = SimpleNamespace(
-                        pk=None, job_title=title, status='complete',
-                        result=data, match_score=score,
-                        result_json=json.dumps(data), cv_text=cv, jd_text=jd,
-                    )
-
-            except Exception as e:
-                analysis = SimpleNamespace(
-                    pk=None, job_title=title, status='failed',
-                    result={'error': str(e)},
-                    match_score=None, result_json='', cv_text=cv, jd_text=jd,
-                )
-
-        if not request.session.session_key:
-            request.session.save()
-
-        token = secrets.token_urlsafe(6)
-        cache.set(f'analysis:{token}', {
-            'job_title': analysis.job_title,
-            'status': analysis.status,
-            'result': analysis.result,
-            'match_score': analysis.match_score,
-            'cv_text': analysis.cv_text,
-            'jd_text': analysis.jd_text,
-            'owner_session_key': request.session.session_key,
-        }, timeout=ANALYSIS_CACHE_TIMEOUT)
-        return redirect('analyze_results', token=token)
-
-    return render(request, 'analyzer/analyze.html')
+    token = secrets.token_urlsafe(16)
+    cache.set(f'analysis:{token}', analysis, timeout=ANALYSIS_CACHE_TIMEOUT)
+    _remember_token(request, token)
+    return redirect('analyze_results', token=token)
 
 
 def analyze_results(request, token):
     '''
     Display the results of the analysis cached under this token, only if this
     browser's session is the one that created it.'''
-    analysis_data = cache.get(f'analysis:{token}')
-    if not analysis_data or analysis_data.get('owner_session_key') != request.session.session_key:
+    analysis_data = _owned_cached_analysis(request, token)
+    if not analysis_data:
         return redirect('analyze')
 
     analysis = SimpleNamespace(
@@ -141,45 +176,43 @@ def analyze_results(request, token):
         status=analysis_data.get('status'),
         result=analysis_data.get('result'),
         match_score=analysis_data.get('match_score'),
-        result_json=json.dumps(analysis_data.get('result', {})),
         cv_text=analysis_data.get('cv_text', ''),
         jd_text=analysis_data.get('jd_text', ''),
     )
 
-    return render(request, 'analyzer/results.html', {'analysis': analysis})
+    return render(request, 'analyzer/results.html', {'analysis': analysis, 'token': token})
 
-    
+
 @login_required
+@require_POST
 def save_analysis(request):
-    if request.method == 'POST':
-        cv = request.POST.get('cv_text', '')
-        jd = request.POST.get('jd_text', '')
-        title = request.POST.get('job_title', '')
-        result_json = request.POST.get('result_json', '')
-        match_score_raw = request.POST.get('match_score', '')
+    """Persist a cached analysis for the logged-in user.
 
-        try:
-            result = json.loads(result_json)
-        except (json.JSONDecodeError, ValueError):
-            result = {}
+    Only the token comes from the browser. Everything stored is read from the
+    server-side cache, so the saved report is exactly what the model returned.
+    """
+    token = request.POST.get('token', '')
+    analysis_data = _owned_cached_analysis(request, token)
+    if not analysis_data or analysis_data.get('status') != 'complete':
+        return redirect('analyze')
 
-        try:
-            score = int(match_score_raw)
-            score = score if 0 <= score <= 100 else None
-        except (TypeError, ValueError):
-            score = None
+    obj = GapAnalysis.objects.create(
+        user=request.user,
+        cv_text=analysis_data.get('cv_text', ''),
+        jd_text=analysis_data.get('jd_text', ''),
+        job_title=analysis_data.get('job_title', ''),
+        status='complete',
+        result=analysis_data.get('result'),
+        match_score=analysis_data.get('match_score'),
+    )
 
-        obj = GapAnalysis.objects.create(
-            user=request.user,
-            cv_text=cv,
-            jd_text=jd,
-            job_title=title,
-            status='complete',
-            result=result,
-            match_score=score,
-        )
-        return redirect('results', pk=obj.pk)
-    return redirect('analyze')
+    # One save per analysis: drop it from the cache so a double-click or a
+    # resubmitted form can't create duplicate rows.
+    cache.delete(f'analysis:{token}')
+    tokens = request.session.get(OWNED_TOKENS_SESSION_KEY, [])
+    request.session[OWNED_TOKENS_SESSION_KEY] = [t for t in tokens if t != token]
+
+    return redirect('results', pk=obj.pk)
 
 
 @login_required
