@@ -25,7 +25,7 @@ CV vs Job Description gap analysis web app.
 | `core/urls.py` | Mounts admin, auth (`accounts/`), and `analyzer.urls` |
 | `core/runner.py` | `TEST_RUNNER`: swaps manifest static storage for plain storage and quiets `analyzer.helpers`, so `manage.py test` runs with no `collectstatic` step |
 | `analyzer/models.py` | `GapAnalysis` model — fields: `user` FK, `cv_text`, `jd_text`, `job_title`, `status`, `result` (JSON), `match_score`, `created_at` |
-| `analyzer/views.py` | `analyze` (paste or upload → validate → rate limit → Groq → cache under a token kept in the session), `analyze_results`, `save_analysis` (POST token only; copies from cache), `results`, `history` |
+| `analyzer/views.py` | `analyze` (paste or upload → validate → rate limit → Groq → cache under a token kept in the session), `analyze_results`, `save_analysis` (POST token only; copies from cache), `results`, `delete_analysis` (POST only; owner-filtered), `history` |
 | `analyzer/uploads.py` | `extract_text_from_upload`: PDF (`pypdf`), DOCX (`python-docx`), TXT → text; raises `UploadError` with user-safe messages; 4 MB / 10-page / zip-size limits |
 | `analyzer/ratelimit.py` | `check_and_consume`: fixed-window limits in the DB cache, per user or per IP; `client_ip` trusts `X-Real-IP` only when `RATELIMIT_TRUST_PROXY_HEADER` |
 | `analyzer/scoring.py` | `compute_match_score`: 0-100 score from the model's classified `matches`/`gaps` (`importance` weight x coverage credit); tolerant of malformed output; `None` when nothing to score |

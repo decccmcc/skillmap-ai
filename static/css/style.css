@@ -329,6 +329,17 @@ a:hover {
   color: var(--text);
 }
 
+.btn--danger {
+  background: var(--bad-wash);
+  border-color: rgba(229, 100, 92, 0.35);
+  color: #f3b3ae;
+}
+
+.btn--danger:hover {
+  background: rgba(229, 100, 92, 0.24);
+  color: #fff;
+}
+
 .btn--sm {
   min-height: 32px;
   padding: 0 12px;
@@ -1187,4 +1198,31 @@ a:hover {
   .ledger__row:hover {
     transform: none;
   }
+}
+
+/* Two-step delete on a saved report: <details> reveals the real button. */
+.confirm > summary {
+  list-style: none;
+}
+
+.confirm > summary::-webkit-details-marker {
+  display: none;
+}
+
+.confirm[open] > summary {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.confirm__panel {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  max-width: 420px;
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: var(--r-control);
+  background: var(--bad-wash);
+  font-size: 14px;
+  color: #f3b3ae;
 }

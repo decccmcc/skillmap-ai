@@ -933,6 +933,26 @@ class ModelErrorTests(TestCase):
         response = self._analyze(_FakeGroqClient(''))
         self.assertEqual(response.context['analysis'].result['error'], 'bad_response')
 
+    def test_truncated_reply(self):
+        """A reply cut off at the token limit is reported as too long, not as bad JSON."""
+        fake = _FakeGroqClient('{"summary": "cut off mid')
+        response_obj = fake.chat.completions.create(model='m', messages=[])
+        response_obj.choices[0].finish_reason = 'length'
+        fake.chat.completions.create = lambda **kwargs: response_obj
+
+        with self.assertLogs('analyzer.views', level='WARNING') as logs:
+            response = self._analyze(fake)
+
+        self.assertEqual(response.context['analysis'].result['error'], 'too_long')
+        self.assertIn('truncated', logs.output[0])
+
+    def test_output_token_limit_sent(self):
+        from analyzer.views import MAX_COMPLETION_TOKENS
+        fake = _FakeGroqClient(_fake_json_result())
+        with patch.object(fake.chat.completions, 'create', wraps=fake.chat.completions.create) as spy:
+            self._analyze(fake)
+        self.assertEqual(spy.call_args.kwargs['max_completion_tokens'], MAX_COMPLETION_TOKENS)
+
     def test_error_logged(self):
         with self.assertLogs('analyzer.views', level='WARNING') as logs:
             self._analyze(_RaisingGroqClient(groq.APITimeoutError(request=_GROQ_REQUEST)))
@@ -945,3 +965,61 @@ class ModelErrorTests(TestCase):
                             max_retries=views.GROQ_MAX_RETRIES)
         self.assertEqual(client.timeout, 30)
         self.assertEqual(client.max_retries, 1)
+
+
+class DeleteAnalysisTests(TestCase):
+    """Users can delete their own saved reports, and nobody else's."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username='owner', password='pw12345')
+        self.other = User.objects.create_user(username='other', password='pw12345')
+        self.analysis = GapAnalysis.objects.create(
+            user=self.owner, cv_text='owner cv', jd_text='owner jd',
+            job_title='Owner role', status='complete', result={'summary': 's'},
+            match_score=70,
+        )
+        self.url = reverse('delete_analysis', kwargs={'pk': self.analysis.pk})
+
+    def test_owner_deletes(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(self.url, follow=True)
+
+        self.assertRedirects(response, reverse('history'))
+        self.assertContains(response, 'Report deleted.')
+        self.assertFalse(GapAnalysis.objects.exists())
+
+    def test_other_user_404(self):
+        self.client.force_login(self.other)
+        response = self.client.post(self.url)
+
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(GapAnalysis.objects.filter(pk=self.analysis.pk).exists())
+
+    def test_anonymous_redirected(self):
+        response = self.client.post(self.url)
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse('account_login'), response.url)
+        self.assertTrue(GapAnalysis.objects.exists())
+
+    def test_get_does_not_delete(self):
+        """A link or prefetch must never delete a report."""
+        self.client.force_login(self.owner)
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 405)
+        self.assertTrue(GapAnalysis.objects.exists())
+
+    def test_missing_report_404(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(reverse('delete_analysis', kwargs={'pk': self.analysis.pk + 1}))
+        self.assertEqual(response.status_code, 404)
+
+    def test_button_on_saved_report_only(self):
+        self.client.force_login(self.owner)
+        saved = self.client.get(reverse('results', kwargs={'pk': self.analysis.pk}))
+        self.assertContains(saved, self.url)
+
+        with patch('analyzer.views.groq_client', _FakeGroqClient(_fake_json_result())):
+            unsaved = self.client.post(reverse('analyze'), {'cv_text': 'cv', 'jd_text': 'jd'}, follow=True)
+        self.assertNotContains(unsaved, 'Delete report')
