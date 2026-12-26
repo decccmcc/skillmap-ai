@@ -71,10 +71,11 @@ PROMPT = """Return valid JSON matching this CV to the JD:
 CV: {cv}
 
 JD: {jd}
-List each skill or requirement the JD asks for exactly once: in matches if the CV shows evidence of it (strong or partial), otherwise in gaps. Set importance to "required" for must-haves and "preferred" for nice-to-haves, as the JD states them.
+Assess only what the JD expects the candidate to bring: its stated requirements (importance "required") and nice-to-haves (importance "preferred"). Do not list the role's duties or responsibilities as separate items, since those are what the job involves, not what the candidate must already have. Only if the JD has no requirements section, infer the skills its duties need and mark them "required".
+List each of those skills exactly once: in matches if the CV shows evidence of it, otherwise in gaps. Use confidence "strong" when the CV states the skill directly, and "partial" when the CV only implies it (for example, supporting hundreds of staff implies communication) or shows a weaker version of it. A requirement that combines several skills (for example "Git and code review") is a partial match when the CV shows some of them.
 Keep every text field brief, as described above.
 If information is missing, use null values but maintain the JSON structure. If the supplied information is insufficient to compare them, return an appropriate summary and empty gaps and matches.
-For each gap's learning_pathway, name specific, well-known resources (for example the official documentation or a reputable course, by name and provider) but do not include URLs."""
+For each gap's learning_pathway, prefer the official documentation or long-established resources, and only name a specific course or book if you are confident it exists. Do not include URLs."""
 
 # The model is called without tools. Groq's browser_search was tried for real
 # resource links, but it ran a search per gap and each search adds page content
