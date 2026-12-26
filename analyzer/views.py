@@ -28,6 +28,11 @@ logger = logging.getLogger(__name__)
 GROQ_TIMEOUT_SECONDS = 30
 GROQ_MAX_RETRIES = 1
 
+# Output budget for one analysis, including the model's hidden reasoning.
+# Without it the reply stopped at 3,072 tokens, which cut the JSON off for job
+# descriptions with many requirements. A large analysis uses about 4-5k.
+MAX_COMPLETION_TOKENS = 8192
+
 GROQ_API_KEY = os.getenv('GROQ_API_KEY')
 groq_client = (
     Groq(api_key=GROQ_API_KEY, timeout=GROQ_TIMEOUT_SECONDS, max_retries=GROQ_MAX_RETRIES)
@@ -59,14 +64,15 @@ MAX_OWNED_TOKENS = 20
 PROMPT = """Return valid JSON matching this CV to the JD:
 {{
   "summary": "2 sentences",
-  "gaps": [{{"skill": "name", "importance": "required|preferred", "severity": "critical|moderate|minor", "jd_says": "requirement", "cv_says": "null|value", "overlap_note": "reasoning", "learning_pathway": "Pathway to learn this skill, with a rough time to learn and named quality resources"}}],
-  "matches": [{{"skill": "name", "importance": "required|preferred", "confidence": "strong|partial", "how": "evidence"}}]
+  "gaps": [{{"skill": "name", "importance": "required|preferred", "severity": "critical|moderate|minor", "jd_says": "short requirement", "cv_says": "null|short value", "overlap_note": "one sentence", "learning_pathway": "1-2 sentences: rough time to learn and one or two named resources"}}],
+  "matches": [{{"skill": "name", "importance": "required|preferred", "confidence": "strong|partial", "how": "one sentence of evidence"}}]
 }}
 
 CV: {cv}
 
 JD: {jd}
 List each skill or requirement the JD asks for exactly once: in matches if the CV shows evidence of it (strong or partial), otherwise in gaps. Set importance to "required" for must-haves and "preferred" for nice-to-haves, as the JD states them.
+Keep every text field brief, as described above.
 If information is missing, use null values but maintain the JSON structure. If the supplied information is insufficient to compare them, return an appropriate summary and empty gaps and matches.
 For each gap's learning_pathway, name specific, well-known resources (for example the official documentation or a reputable course, by name and provider) but do not include URLs."""
 
@@ -100,6 +106,13 @@ def _failed(base, code):
     return {**base, 'status': 'failed', 'result': {'error': code, 'message': ERROR_MESSAGES[code]}}
 
 
+def _finish_reason(response):
+    try:
+        return response.choices[0].finish_reason
+    except (AttributeError, IndexError, TypeError):
+        return None
+
+
 def _response_text(response):
     try:
         return response.choices[0].message.content or ''
@@ -125,6 +138,7 @@ def _run_analysis(cv, jd, title):
             messages=[{"role": "user", "content": PROMPT.format(
                 cv=extract_cv_summary(cv), jd=extract_jd_summary(jd))}],
             temperature=0,
+            max_completion_tokens=MAX_COMPLETION_TOKENS,
         )
     except Exception as exc:
         code = _error_code(exc)
@@ -135,6 +149,12 @@ def _run_analysis(cv, jd, title):
         else:
             logger.warning('Analysis call failed (%s): %s', code, exc)
         return _failed(base, code)
+
+    # 'length' means the reply hit MAX_COMPLETION_TOKENS and was cut off, so
+    # the JSON is incomplete. Say so in the log rather than as a parse error.
+    if _finish_reason(response) == 'length':
+        logger.warning('Model output truncated at %d tokens', MAX_COMPLETION_TOKENS)
+        return _failed(base, 'too_long')
 
     try:
         data = parse_json_response(response)

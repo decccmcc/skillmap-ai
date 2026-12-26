@@ -933,6 +933,26 @@ class ModelErrorTests(TestCase):
         response = self._analyze(_FakeGroqClient(''))
         self.assertEqual(response.context['analysis'].result['error'], 'bad_response')
 
+    def test_truncated_reply(self):
+        """A reply cut off at the token limit is reported as too long, not as bad JSON."""
+        fake = _FakeGroqClient('{"summary": "cut off mid')
+        response_obj = fake.chat.completions.create(model='m', messages=[])
+        response_obj.choices[0].finish_reason = 'length'
+        fake.chat.completions.create = lambda **kwargs: response_obj
+
+        with self.assertLogs('analyzer.views', level='WARNING') as logs:
+            response = self._analyze(fake)
+
+        self.assertEqual(response.context['analysis'].result['error'], 'too_long')
+        self.assertIn('truncated', logs.output[0])
+
+    def test_output_token_limit_sent(self):
+        from analyzer.views import MAX_COMPLETION_TOKENS
+        fake = _FakeGroqClient(_fake_json_result())
+        with patch.object(fake.chat.completions, 'create', wraps=fake.chat.completions.create) as spy:
+            self._analyze(fake)
+        self.assertEqual(spy.call_args.kwargs['max_completion_tokens'], MAX_COMPLETION_TOKENS)
+
     def test_error_logged(self):
         with self.assertLogs('analyzer.views', level='WARNING') as logs:
             self._analyze(_RaisingGroqClient(groq.APITimeoutError(request=_GROQ_REQUEST)))
