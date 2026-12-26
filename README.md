@@ -40,7 +40,7 @@ Skillmap AI is a Django web app that compares a CV against a job description wit
 - **Match score (0–100)** with a band label (strong, good, partial, weak)
 - **Gaps graded by severity** (critical, moderate, minor). Each one shows what the job description asks for, what the CV shows, and a learning pathway with a rough timescale
 - **Evidence-backed matches** that say *how* the CV demonstrates each skill, graded as strong or partial
-- **Accounts and history.** Sign up, save reports, and come back to them later
+- **Accounts and history.** Sign up, save reports, come back to them later, and delete them permanently
 - **Per-user data isolation.** Users can only ever see their own reports
 - **Rate limited.** Each analysis is a paid model call, so requests are capped per account and per IP
 - **Try before signing up.** Anyone can run an analysis. Logging in is only needed to save it
@@ -151,6 +151,7 @@ The tests use a fake Groq client, so they never call the real API and don't need
 - concurrent submissions not overwriting each other
 - saving a report for a logged-in user
 - ownership: another user gets a 404 for your report, history lists only your own, and saving or viewing history requires login
+- deleting: only the owner can delete a report (others get a 404), and deletes need a POST, so a link or prefetch can't remove anything
 - the CV and JD extraction helpers' handling of headings, prose, boilerplate, and words that merely contain a heading keyword
 - JSON parsing of plain, code-fenced, prose-wrapped, invalid and empty model responses
 
@@ -188,7 +189,7 @@ The `Procfile` (`web: gunicorn core.wsgi`) works on Heroku-style platforms. Set 
 - **Rate limits are cheap and dependency-free.** Fixed-window counters live in the existing database cache: 15 analyses an hour per account and 5 per IP when anonymous, set in `ANALYSIS_RATE_LIMITS`. Behind Vercel the client IP comes from `X-Real-IP`, which Vercel sets itself. Elsewhere that header is ignored, so it can't be forged to dodge the limit.
 - **Uploads are bounded before they are parsed.** Files are limited to 4 MB (under Vercel's 4.5 MB request limit) and PDFs to 10 pages. Word files are checked for their uncompressed size first, since a `.docx` is a zip archive that could expand enormously. Any parser failure becomes a friendly message, never a server error.
 - **No live web search in the model call.** Groq's `browser_search` tool was tried, to get working links for learning resources. It ran a search for every gap, and each result added page content to the context: about 15 searches and 200k prompt tokens per analysis, around 30 seconds, and context-length errors on longer CVs. Without it, an analysis uses a few thousand tokens and takes a few seconds. Pathways name their resources instead of linking to them, because URLs written from memory are often broken.
-- **Only reports you choose to save are stored.** Nothing is written to `GapAnalysis` until a logged-in user saves the report.
+- **Only reports you choose to save are stored.** Nothing is written to `GapAnalysis` until a logged-in user saves the report, and users can delete any saved report. Deleting is a POST behind a two-step confirmation built with `<details>`, so it needs no JavaScript.
 - **Ownership is checked in every query.** Saved reports are always fetched with `user=request.user`, so guessing a report ID returns a 404, not someone else's CV.
 - **Inputs are trimmed before the model call.** The extractors keep the sections that carry evidence or requirements. Heading matching is anchored to word boundaries, so "framework" isn't mistaken for a "work" heading, and a sentence like "5 years of experience…" isn't treated as an "Experience" heading.
 - **The model classifies; code scores.** Asking a model for a 0–100 score gave different numbers for the same CV and job description (80 to 90 across 8 runs). The model now sorts each requirement into fixed categories (required or preferred; strong match, partial match or gap) at temperature 0, and `compute_match_score` turns those into a weighted score. The same 8 runs now all score 92, and every score can be traced back to the skills behind it.
@@ -206,7 +207,7 @@ skillmap-ai/
 │   ├── uploads.py        # PDF/DOCX/TXT upload → text, with size limits
 │   ├── ratelimit.py      # Per-user / per-IP analysis rate limiting
 │   ├── scoring.py        # Match score computed from per-skill classifications
-│   ├── views.py          # analyze, results, save, history (+ the LLM prompt)
+│   ├── views.py          # analyze, results, save, delete, history (+ the LLM prompt)
 │   ├── models.py         # GapAnalysis
 │   ├── templatetags/     # Score band filters
 │   ├── templates/        # analyze, results, history
@@ -224,7 +225,7 @@ skillmap-ai/
 - [x] Save reports from the server-side cache instead of form fields
 - [x] Upload a CV as PDF or DOCX
 - [x] Timeouts and friendly error messages for model calls
-- [ ] Delete saved reports
+- [x] Delete saved reports
 - [ ] Schema validation for model output
 - [ ] Verified learning-resource links (look up and check URLs on the server, not with model-side search)
 - [ ] "Try with sample data" button

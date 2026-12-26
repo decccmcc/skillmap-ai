@@ -945,3 +945,61 @@ class ModelErrorTests(TestCase):
                             max_retries=views.GROQ_MAX_RETRIES)
         self.assertEqual(client.timeout, 30)
         self.assertEqual(client.max_retries, 1)
+
+
+class DeleteAnalysisTests(TestCase):
+    """Users can delete their own saved reports, and nobody else's."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username='owner', password='pw12345')
+        self.other = User.objects.create_user(username='other', password='pw12345')
+        self.analysis = GapAnalysis.objects.create(
+            user=self.owner, cv_text='owner cv', jd_text='owner jd',
+            job_title='Owner role', status='complete', result={'summary': 's'},
+            match_score=70,
+        )
+        self.url = reverse('delete_analysis', kwargs={'pk': self.analysis.pk})
+
+    def test_owner_deletes(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(self.url, follow=True)
+
+        self.assertRedirects(response, reverse('history'))
+        self.assertContains(response, 'Report deleted.')
+        self.assertFalse(GapAnalysis.objects.exists())
+
+    def test_other_user_404(self):
+        self.client.force_login(self.other)
+        response = self.client.post(self.url)
+
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(GapAnalysis.objects.filter(pk=self.analysis.pk).exists())
+
+    def test_anonymous_redirected(self):
+        response = self.client.post(self.url)
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse('account_login'), response.url)
+        self.assertTrue(GapAnalysis.objects.exists())
+
+    def test_get_does_not_delete(self):
+        """A link or prefetch must never delete a report."""
+        self.client.force_login(self.owner)
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 405)
+        self.assertTrue(GapAnalysis.objects.exists())
+
+    def test_missing_report_404(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(reverse('delete_analysis', kwargs={'pk': self.analysis.pk + 1}))
+        self.assertEqual(response.status_code, 404)
+
+    def test_button_on_saved_report_only(self):
+        self.client.force_login(self.owner)
+        saved = self.client.get(reverse('results', kwargs={'pk': self.analysis.pk}))
+        self.assertContains(saved, self.url)
+
+        with patch('analyzer.views.groq_client', _FakeGroqClient(_fake_json_result())):
+            unsaved = self.client.post(reverse('analyze'), {'cv_text': 'cv', 'jd_text': 'jd'}, follow=True)
+        self.assertNotContains(unsaved, 'Delete report')

@@ -158,6 +158,19 @@
       {% endif %}
     {% endif %}
     <a class="btn btn--secondary" href="{% url 'analyze' %}">Run another analysis</a>
+    {% if analysis.pk %}
+      {# Two-step delete with no JavaScript: the first click only opens the confirmation. #}
+      <details class="confirm">
+        <summary class="btn btn--ghost">Delete report</summary>
+        <div class="confirm__panel">
+          <p>This permanently deletes the report and the CV and job description saved with it.</p>
+          <form method="post" action="{% url 'delete_analysis' pk=analysis.pk %}">
+            {% csrf_token %}
+            <button type="submit" class="btn btn--danger">Delete permanently</button>
+          </form>
+        </div>
+      </details>
+    {% endif %}
     {% if not analysis.pk and not analysis.result.error and not user.is_authenticated %}
       <p class="actions__note"><a href="{% url 'account_login' %}?next={{ request.path|urlencode }}">Log in</a> to save this report to your history.</p>
     {% endif %}

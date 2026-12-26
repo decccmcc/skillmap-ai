@@ -3,6 +3,7 @@ import os
 import secrets
 from types import SimpleNamespace
 
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.shortcuts import get_object_or_404, redirect, render
@@ -280,6 +281,21 @@ def save_analysis(request):
 def results(request, pk):
     obj = get_object_or_404(GapAnalysis, pk=pk, user=request.user)
     return render(request, 'analyzer/results.html', {'analysis': obj})
+
+
+@login_required
+@require_POST
+def delete_analysis(request, pk):
+    """Permanently delete one of the user's saved reports.
+
+    POST only, so a link, prefetch or image tag can't delete anything, and the
+    CSRF check applies. Filtering on user means another user's ID gives a 404,
+    the same as a report that doesn't exist.
+    """
+    obj = get_object_or_404(GapAnalysis, pk=pk, user=request.user)
+    obj.delete()
+    messages.success(request, 'Report deleted.')
+    return redirect('history')
 
 
 @login_required
