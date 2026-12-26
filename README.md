@@ -173,6 +173,8 @@ Vercel detects the Django project and serves `core/wsgi.py` as a function, so no
    DATABASE_URL=postgresql://... python manage.py migrate
    ```
 
+On Vercel the settings also switch on secure-only session and CSRF cookies and an HSTS header. CI runs `manage.py check --deploy` with Vercel's settings, so a change that weakens them fails the build.
+
 `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS` already accept `*.vercel.app` and the `VERCEL_URL`/`VERCEL_PROJECT_PRODUCTION_URL` values Vercel injects, so preview deployments work without changes.
 
 > `.python-version` pins only the minor version (`3.12`). Pinning a patch release such as `3.12.8` fails the build, because uv only carries the latest patch of each minor version.
