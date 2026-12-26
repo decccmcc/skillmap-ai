@@ -45,14 +45,38 @@ VERCEL_HOSTS = [
 ]
 
 ALLOWED_HOSTS = [
-    'skillmap-3ee252d686b4.herokuapp.com', '127.0.0.1', 'localhost',
+    '127.0.0.1', 'localhost',
     '.vercel.app',
 ] + VERCEL_HOSTS
 
 CSRF_TRUSTED_ORIGINS = [
-    'https://skillmap-3ee252d686b4.herokuapp.com',
     'https://*.vercel.app',
 ] + [f'https://{host}' for host in VERCEL_HOSTS]
+
+# HTTPS hardening, flagged by `manage.py check --deploy`. Only on Vercel: local
+# runserver is plain HTTP, and secure-only cookies would break logging in there.
+if IS_VERCEL:
+    # Vercel terminates HTTPS and sets X-Forwarded-Proto itself (overwriting
+    # any value the client sent), so Django can trust it to know the original
+    # request was secure.
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    # SECURE_SSL_REDIRECT is left off: Vercel redirects HTTP to HTTPS before a
+    # request reaches Django, and if the proxy header above were ever missing,
+    # Django's own redirect would loop forever. So that check is silenced.
+    SILENCED_SYSTEM_CHECKS = [
+        'security.W008',
+        # HSTS includeSubDomains and preload only make sense on a domain you
+        # own; the site lives on a vercel.app subdomain. Revisit both if it
+        # moves to a custom domain.
+        'security.W005',
+        'security.W021',
+    ]
+    # Only send the session and CSRF cookies over HTTPS.
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    # Tell browsers to use HTTPS for this site for the next hour. Browsers
+    # remember this, so it starts short; raise it once HTTPS is proven.
+    SECURE_HSTS_SECONDS = 60 * 60
 
 
 # Application definition

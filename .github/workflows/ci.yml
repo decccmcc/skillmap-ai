@@ -28,5 +28,14 @@ jobs:
       - name: Check for missing migrations
         run: python manage.py makemigrations --check --dry-run
 
+      # Runs Django's production checklist with the settings Vercel gets.
+      # check --deploy doesn't connect to the database, so the URL is a dummy.
+      - name: Production settings check
+        env:
+          VERCEL: "1"
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+          SECRET_KEY: ci-only-not-secret-${{ github.run_id }}-long-enough-for-the-deploy-check
+        run: python manage.py check --deploy --fail-level WARNING
+
       - name: Run tests
         run: python manage.py test
