@@ -52,18 +52,6 @@ def _normalize_lines(text):
     return [line.strip() for line in text.split('\n') if line.strip()]
 
 
-def _matches_stem(line_lower, pattern):
-    """Match a section-header pattern at the start of a word.
-
-    Header patterns are stems: 'require' has to catch "Requirements", 'skill'
-    has to catch "Skills". So the match is anchored to a word boundary but left
-    free to run on into the rest of the word. Anchoring matters because a plain
-    substring test fires on 'work' inside "framework" and "network", which then
-    deletes the line as if it were a heading.
-    """
-    return re.search(rf'\b{re.escape(pattern)}', line_lower) is not None
-
-
 def _matches_word(line_lower, pattern):
     """Match a skip pattern as a whole word, allowing a plural.
 
@@ -73,15 +61,25 @@ def _matches_word(line_lower, pattern):
     return re.search(rf'\b{re.escape(pattern)}s?\b', line_lower) is not None
 
 
-def _contains_any_stem(line_lower, patterns):
-    return any(_matches_stem(line_lower, pattern) for pattern in patterns)
-
-
 def _contains_any_word(line_lower, patterns):
     return any(_matches_word(line_lower, pattern) for pattern in patterns)
 
 
+# A bullet ("- ", "* ", "• ") or numbered item ("1. ", "2) ") is list content.
+_LIST_ITEM = re.compile(r'^(?:[-*•·–—]|\d+[.)])\s')
+
+# Real headings lead with their keyword: "Nice to have", "Key responsibilities",
+# "Ideally you'll have". A keyword further into the line belongs to an item.
+HEADER_KEYWORD_MAX_POSITION = 3
+
+
 def _is_header_like_line(line_lower):
+    # Checked before stripping, since the strip below removes a leading "-".
+    # Without it, "- Good SQL skills, ideally PostgreSQL" read as a
+    # nice-to-have heading: the line vanished and every requirement after it
+    # was filed as a nice-to-have.
+    if _LIST_ITEM.match(line_lower):
+        return False
     cleaned = line_lower.strip(' :-')
     if not cleaned:
         return False
@@ -89,10 +87,25 @@ def _is_header_like_line(line_lower):
     return word_count <= 8 and not any(p in cleaned for p in ['.', '!', '?'])
 
 
+def _keyword_near_start(line_lower, pattern):
+    """True if the header stem `pattern` starts a word within the first few words.
+
+    Header patterns are stems: 'require' has to catch "Requirements", 'skill'
+    has to catch "Skills". So the match is anchored to a word boundary but left
+    free to run on into the rest of the word. Anchoring matters because a plain
+    substring test fires on 'work' inside "framework" and "network", which then
+    deletes the line as if it were a heading.
+    """
+    match = re.search(rf'\b{re.escape(pattern)}', line_lower)
+    if match is None:
+        return False
+    return len(line_lower[:match.start()].split()) < HEADER_KEYWORD_MAX_POSITION
+
+
 def _is_header_match(line_lower, patterns):
     if not _is_header_like_line(line_lower):
         return False
-    return _contains_any_stem(line_lower, patterns)
+    return any(_keyword_near_start(line_lower, pattern) for pattern in patterns)
 
 
 def _log_extraction(name, original_text, extracted_text):

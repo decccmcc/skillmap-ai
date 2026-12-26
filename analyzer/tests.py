@@ -740,6 +740,18 @@ class ExtractCvSummaryTests(SimpleTestCase):
         )
         self.assertSurvives(cv, 'quarterly results', 'churn model')
 
+    def test_bullet_not_header(self):
+        """'- Worked with designers' starts with the 'work' stem but is a bullet, not a heading."""
+        cv = (
+            'EXPERIENCE\n'
+            '- Worked with designers in Figma\n'
+            'SKILLS\n'
+            '- Python'
+        )
+        extracted = self.assertSurvives(cv, 'Worked with designers', 'Python')
+        self.assertIn('Experience: - Worked with designers', extracted)
+        self.assertIn('Skills: - Python', extracted)
+
     def test_headers_route(self):
         """The behaviour the extractor was written for must keep working."""
         cv = (
@@ -774,6 +786,70 @@ class ExtractJdSummaryTests(SimpleTestCase):
         extracted = extract_jd_summary(jd)
         self.assertIn('Responsibilities: Build weekly KPI dashboards', extracted)
         self.assertIn('Requires: SQL', extracted)
+
+    @staticmethod
+    def _section(extracted, label):
+        """The text of one labelled section of the extractor's output."""
+        labels = ['Requires:', 'Responsibilities:', 'Nice-to-have:']
+        start = extracted.index(label) + len(label)
+        ends = [extracted.find(other, start) for other in labels if other != label]
+        ends = [end for end in ends if end != -1]
+        return extracted[start:min(ends) if ends else len(extracted)]
+
+    def test_bullet_keyword_not_header(self):
+        """'ideally' starts with the 'ideal' stem, but a bullet is never a heading.
+
+        This JD once lost its SQL line and had tests, Git and communication
+        filed as nice-to-haves.
+        """
+        jd = (
+            'Requirements\n'
+            '- 1+ years of commercial Python experience\n'
+            '- Good SQL skills, ideally PostgreSQL\n'
+            '- Writing automated tests (pytest or unittest)\n'
+            '- Version control with Git\n'
+            '- Clear communication with non-technical colleagues\n'
+            'Nice to have\n'
+            '- Docker\n'
+            '- Must have a driving licence'
+        )
+        extracted = extract_jd_summary(jd)
+        requires = self._section(extracted, 'Requires:')
+        nice = self._section(extracted, 'Nice-to-have:')
+
+        for item in ('Good SQL skills', 'automated tests', 'Version control', 'Clear communication'):
+            self.assertIn(item, requires)
+        self.assertIn('Docker', nice)
+        self.assertIn('driving licence', nice)
+        self.assertNotIn('Version control', nice)
+
+    def test_unbulleted_keyword_not_header(self):
+        """Pasted JDs often lose their bullets; a keyword late in a line still isn't a heading."""
+        jd = (
+            'Requirements\n'
+            'Good SQL skills, ideally PostgreSQL\n'
+            'Version control with Git\n'
+            'Nice to have\n'
+            'Docker'
+        )
+        extracted = extract_jd_summary(jd)
+        self.assertIn('Good SQL skills', self._section(extracted, 'Requires:'))
+        self.assertIn('Version control', self._section(extracted, 'Requires:'))
+
+    def test_real_headings_route(self):
+        """Headings that lead with their keyword must keep working."""
+        jd = (
+            'Must have:\n'
+            '1. Python\n'
+            'Key responsibilities\n'
+            '2) Build APIs\n'
+            'Ideally you will have\n'
+            '* Docker'
+        )
+        extracted = extract_jd_summary(jd)
+        self.assertIn('Python', self._section(extracted, 'Requires:'))
+        self.assertIn('Build APIs', self._section(extracted, 'Responsibilities:'))
+        self.assertIn('Docker', self._section(extracted, 'Nice-to-have:'))
 
 
 class ParseJsonResponseTests(SimpleTestCase):
