@@ -55,9 +55,10 @@ flowchart LR
     U --> B[Validate input<br/>≤ 20,000 chars each]
     B --> R[Rate limit<br/>per user / per IP]
     R --> C[Extract relevant sections<br/>helpers.py]
-    C --> D[Groq LLM<br/>structured JSON prompt]
+    C --> D[Groq LLM<br/>classifies each skill]
     D --> E[Parse JSON<br/>fence-tolerant]
-    E --> F[(Cache<br/>1-hour expiry)]
+    E --> S[Compute score<br/>scoring.py]
+    S --> F[(Cache<br/>1-hour expiry)]
     F --> G[Results page]
     G -->|Logged in + Save| H[(GapAnalysis<br/>owned by user)]
     H --> I[History]
@@ -67,7 +68,7 @@ flowchart LR
 2. The request is checked against the rate limit. Only requests that would reach the model are counted.
 3. `extract_cv_summary` and `extract_jd_summary` keep the skills, experience, education, requirements and responsibilities, and drop boilerplate such as culture blurbs and application instructions.
 4. The trimmed text goes to a Groq-hosted model with a prompt that asks for a fixed JSON shape.
-5. `parse_json_response` strips code fences and pulls out the JSON object, even when the model wraps it in prose.
+5. `parse_json_response` strips code fences and pulls out the JSON object, even when the model wraps it in prose. `compute_match_score` then calculates the score from the model's per-skill classifications.
 6. The result is held in the cache under a random token, tied to the browser session that created it, and shown on the results page.
 7. A logged-in user can save the report. The save posts only the token, and the server copies the cached result into a `GapAnalysis` row, so the stored report is exactly what the model returned and is linked to their account.
 
@@ -141,7 +142,8 @@ The tests use a fake Groq client, so they never call the real API and don't need
 
 - the analyze → cache → results flow, including refreshing the results page without calling the model again
 - results being private to the browser session that created them
-- malformed and oversized input, out-of-range scores, and a missing API key
+- malformed and oversized input, a score added by the model being ignored, and a missing API key
+- the score formula: weighting, partial credit, duplicate skills, unexpected labels and malformed output
 - CV uploads: PDF, DOCX (including tables) and TXT, plus unsupported, corrupt, empty and oversized files
 - saving: only the token is trusted, forged fields are ignored, other sessions' tokens are rejected, failed reports can't be saved, a double-click saves once, and saving still works after logging in
 - rate limits per IP and per account, rejected input not counting, and forged proxy headers being ignored
@@ -188,7 +190,8 @@ The `Procfile` (`web: gunicorn core.wsgi`) works on Heroku-style platforms. Set 
 - **Only reports you choose to save are stored.** Nothing is written to `GapAnalysis` until a logged-in user saves the report.
 - **Ownership is checked in every query.** Saved reports are always fetched with `user=request.user`, so guessing a report ID returns a 404, not someone else's CV.
 - **Inputs are trimmed before the model call.** The extractors keep the sections that carry evidence or requirements. Heading matching is anchored to word boundaries, so "framework" isn't mistaken for a "work" heading, and a sentence like "5 years of experience…" isn't treated as an "Experience" heading.
-- **LLM output is handled defensively.** Responses are parsed with a tolerant JSON extractor, and scores outside 0–100 are discarded. A failed parse shows an error state instead of a server error.
+- **The model classifies; code scores.** Asking a model for a 0–100 score gave different numbers for the same CV and job description (80 to 90 across 8 runs). The model now sorts each requirement into fixed categories (required or preferred; strong match, partial match or gap) at temperature 0, and `compute_match_score` turns those into a weighted score. The same 8 runs now all score 92, and every score can be traced back to the skills behind it.
+- **LLM output is handled defensively.** Responses are parsed with a tolerant JSON extractor, and unexpected labels or malformed items are skipped rather than trusted. A failed parse shows an error state instead of a server error.
 - **No frontend build step.** The UI is server-rendered with hand-written CSS, self-hosted fonts and about 40 lines of progressive-enhancement JavaScript. The app works with JavaScript turned off.
 
 ## Project structure
@@ -200,6 +203,7 @@ skillmap-ai/
 │   ├── helpers.py        # CV/JD extraction and JSON parsing
 │   ├── uploads.py        # PDF/DOCX/TXT upload → text, with size limits
 │   ├── ratelimit.py      # Per-user / per-IP analysis rate limiting
+│   ├── scoring.py        # Match score computed from per-skill classifications
 │   ├── views.py          # analyze, results, save, history (+ the LLM prompt)
 │   ├── models.py         # GapAnalysis
 │   ├── templatetags/     # Score band filters

@@ -28,6 +28,7 @@ CV vs Job Description gap analysis web app.
 | `analyzer/views.py` | `analyze` (paste or upload → validate → rate limit → Groq → cache under a token kept in the session), `analyze_results`, `save_analysis` (POST token only; copies from cache), `results`, `history` |
 | `analyzer/uploads.py` | `extract_text_from_upload`: PDF (`pypdf`), DOCX (`python-docx`), TXT → text; raises `UploadError` with user-safe messages; 4 MB / 10-page / zip-size limits |
 | `analyzer/ratelimit.py` | `check_and_consume`: fixed-window limits in the DB cache, per user or per IP; `client_ip` trusts `X-Real-IP` only when `RATELIMIT_TRUST_PROXY_HEADER` |
+| `analyzer/scoring.py` | `compute_match_score`: 0-100 score from the model's classified `matches`/`gaps` (`importance` weight x coverage credit); tolerant of malformed output; `None` when nothing to score |
 | `analyzer/helpers.py` | Extraction and JSON parsing helpers: `extract_cv_summary`, `extract_jd_summary`, `parse_json_response` |
 | `analyzer/templates/` | `base.html`, `analyze.html`, `results.html`, `registration/login.html` |
 | `analyzer/migrations/` | Includes migration adding `user` FK |
@@ -67,6 +68,7 @@ python check_gemini.py
 
 - Extraction helpers (`extract_cv_summary`, `extract_jd_summary`) trim inputs before model calls to reduce token usage — reuse them in any new analysis pipelines.
 - `parse_json_response` is robust to code fences; use it for all LLM response parsing.
+- Never ask the model for the match score: it classifies each skill and `compute_match_score` calculates the number. `_run_analysis` overwrites any score the model returns.
 - Logging for extraction is configured in `core/settings.py` under logger name `analyzer.helpers`.
 
 ## Where to Look for Common Tasks
