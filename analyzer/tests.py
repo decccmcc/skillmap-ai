@@ -2,11 +2,15 @@ import io
 import json
 from unittest.mock import patch
 
+import groq
+import httpx
+
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
+from django.utils.html import escape
 
 from .helpers import extract_cv_summary, extract_jd_summary, parse_json_response
 from .models import GapAnalysis
@@ -239,7 +243,7 @@ class AnalyzeViewTests(TestCase):
         self.assertEqual(response.redirect_chain[0][1], 302)
         analysis = response.context['analysis']
         self.assertEqual(analysis.status, 'failed')
-        self.assertEqual(analysis.result['error'], 'json_decode_error')
+        self.assertEqual(analysis.result['error'], 'bad_response')
         self.assertFalse(GapAnalysis.objects.exists())
 
     def test_oversized_input(self):
@@ -341,6 +345,8 @@ class AnalyzeViewTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context['analysis'].status, 'failed')
+        self.assertEqual(response.context['analysis'].result['error'], 'not_configured')
+        self.assertNotContains(response, 'GROQ_API_KEY')
 
 
 class OwnershipTests(TestCase):
@@ -860,3 +866,82 @@ class ComputeMatchScoreTests(SimpleTestCase):
     def test_malformed_items_skipped(self):
         result = {'matches': ['SQL', None, {'confidence': 'strong'}, _match('Excel')], 'gaps': [42]}
         self.assertEqual(compute_match_score(result), 100)
+
+
+class _RaisingGroqClient:
+    """Fake Groq client whose create() raises the given exception."""
+    def __init__(self, exc):
+        exc_to_raise = exc
+
+        class _Completions:
+            def create(self, **kwargs):
+                raise exc_to_raise
+
+        self.chat = type('obj', (object,), {'completions': _Completions()})()
+
+
+_GROQ_REQUEST = httpx.Request('POST', 'https://api.groq.com/openai/v1/chat/completions')
+
+
+def _groq_status_error(cls, status, message):
+    response = httpx.Response(status, request=_GROQ_REQUEST)
+    return cls(message, response=response, body=None)
+
+
+# Each case is a real analysis request, so the anonymous limit of 5 would cut
+# the table of cases short.
+@override_settings(ANALYSIS_RATE_LIMITS={'user': (100, 3600), 'anonymous': (100, 3600)})
+class ModelErrorTests(TestCase):
+    """Model failures show a friendly message and never the raw error text."""
+
+    def _analyze(self, client):
+        with patch('analyzer.views.groq_client', client):
+            return self.client.post(
+                reverse('analyze'),
+                {'job_title': 'Errors', 'cv_text': 'cv', 'jd_text': 'jd'},
+                follow=True,
+            )
+
+    def test_errors_mapped(self):
+        cases = [
+            ('timeout', groq.APITimeoutError(request=_GROQ_REQUEST)),
+            ('unavailable', groq.APIConnectionError(request=_GROQ_REQUEST)),
+            ('busy', _groq_status_error(groq.RateLimitError, 429, "Error code: 429 - {'error': 'tokens per day'}")),
+            ('too_long', _groq_status_error(groq.BadRequestError, 400, "Error code: 400 - {'code': 'context_length_exceeded'}")),
+            ('unavailable', _groq_status_error(groq.InternalServerError, 503, 'Error code: 503 - upstream')),
+            ('unexpected', _groq_status_error(groq.AuthenticationError, 401, 'Error code: 401 - invalid api key')),
+            ('unexpected', RuntimeError('Traceback detail that must stay private')),
+        ]
+        from analyzer.views import ERROR_MESSAGES
+
+        for code, exc in cases:
+            with self.subTest(code=code, exc=type(exc).__name__):
+                response = self._analyze(_RaisingGroqClient(exc))
+                analysis = response.context['analysis']
+                self.assertEqual(analysis.status, 'failed')
+                self.assertEqual(analysis.result['error'], code)
+                # The page HTML-escapes the message (couldn't -> couldn&#x27;t).
+                self.assertContains(response, escape(ERROR_MESSAGES[code]))
+                self.assertNotContains(response, 'Error code')
+                self.assertNotContains(response, 'Traceback')
+
+    def test_non_object_json(self):
+        response = self._analyze(_FakeGroqClient('[1, 2, 3]'))
+        self.assertEqual(response.context['analysis'].result['error'], 'bad_response')
+
+    def test_empty_reply(self):
+        response = self._analyze(_FakeGroqClient(''))
+        self.assertEqual(response.context['analysis'].result['error'], 'bad_response')
+
+    def test_error_logged(self):
+        with self.assertLogs('analyzer.views', level='WARNING') as logs:
+            self._analyze(_RaisingGroqClient(groq.APITimeoutError(request=_GROQ_REQUEST)))
+        self.assertIn('timeout', logs.output[0])
+
+    def test_client_has_timeout(self):
+        from analyzer import views
+        self.assertEqual(views.GROQ_TIMEOUT_SECONDS, 30)
+        client = views.Groq(api_key='test', timeout=views.GROQ_TIMEOUT_SECONDS,
+                            max_retries=views.GROQ_MAX_RETRIES)
+        self.assertEqual(client.timeout, 30)
+        self.assertEqual(client.max_retries, 1)

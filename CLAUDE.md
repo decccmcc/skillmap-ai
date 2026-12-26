@@ -68,6 +68,7 @@ python check_gemini.py
 
 - Extraction helpers (`extract_cv_summary`, `extract_jd_summary`) trim inputs before model calls to reduce token usage — reuse them in any new analysis pipelines.
 - `parse_json_response` is robust to code fences; use it for all LLM response parsing.
+- Model-call failures return a code from `ERROR_MESSAGES` in `analyzer/views.py`; never put exception text in `result` (it is shown on the page). Log the detail to `analyzer.views` instead.
 - Never ask the model for the match score: it classifies each skill and `compute_match_score` calculates the number. `_run_analysis` overwrites any score the model returns.
 - Logging for extraction is configured in `core/settings.py` under logger name `analyzer.helpers`.
 

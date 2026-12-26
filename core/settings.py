@@ -241,5 +241,11 @@ LOGGING = {
             'level': 'INFO' if DEBUG else 'WARNING',
             'propagate': False,
         },
+        # Failed model calls: the real error behind the friendly message.
+        'analyzer.views': {
+            'handlers': ['console'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
     },
 }
