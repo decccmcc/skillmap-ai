@@ -11,6 +11,7 @@ from django.urls import reverse
 from .helpers import extract_cv_summary, extract_jd_summary, parse_json_response
 from .models import GapAnalysis
 from .ratelimit import client_ip
+from .scoring import compute_match_score
 
 
 SAMPLE_ANALYSES = [
@@ -757,3 +758,63 @@ class ParseJsonResponseTests(SimpleTestCase):
     def test_empty_response(self):
         with self.assertRaises(ValueError):
             parse_json_response('   ')
+
+
+def _match(skill, confidence='strong', importance='required'):
+    return {'skill': skill, 'confidence': confidence, 'importance': importance}
+
+
+def _gap(skill, importance='required'):
+    return {'skill': skill, 'importance': importance}
+
+
+class ComputeMatchScoreTests(SimpleTestCase):
+    def test_all_strong_matches(self):
+        result = {'matches': [_match('SQL'), _match('Excel')], 'gaps': []}
+        self.assertEqual(compute_match_score(result), 100)
+
+    def test_all_gaps(self):
+        result = {'matches': [], 'gaps': [_gap('SQL'), _gap('Docker')]}
+        self.assertEqual(compute_match_score(result), 0)
+
+    def test_weighted_mix(self):
+        # Earned: SQL 3*1.0 + Excel 3*0.5 + dbt 1*0 = 4.5 of 3+3+1 = 7 -> 64.
+        result = {
+            'matches': [_match('SQL'), _match('Excel', confidence='partial')],
+            'gaps': [_gap('dbt', importance='preferred')],
+        }
+        self.assertEqual(compute_match_score(result), 64)
+
+    def test_required_outweighs_preferred(self):
+        missing_required = {'matches': [_match('dbt', importance='preferred')], 'gaps': [_gap('SQL')]}
+        missing_preferred = {'matches': [_match('SQL')], 'gaps': [_gap('dbt', importance='preferred')]}
+        self.assertEqual(compute_match_score(missing_required), 25)
+        self.assertEqual(compute_match_score(missing_preferred), 75)
+
+    def test_same_input_same_score(self):
+        result = {'matches': [_match('SQL', 'partial')], 'gaps': [_gap('Python')]}
+        self.assertEqual({compute_match_score(result) for _ in range(5)}, {25})
+
+    def test_duplicate_skill_counted_once(self):
+        """A skill listed as both a match and a gap counts once, at its best coverage."""
+        result = {'matches': [_match('SQL'), _match('sql ')], 'gaps': [_gap('SQL'), _gap('Docker')]}
+        self.assertEqual(compute_match_score(result), 50)
+
+    def test_labels_case_insensitive(self):
+        result = {'matches': [_match('SQL', confidence='Strong', importance='REQUIRED')],
+                  'gaps': [_gap('dbt', importance='Preferred')]}
+        self.assertEqual(compute_match_score(result), 75)
+
+    def test_unknown_labels_use_defaults(self):
+        # Unknown importance weighs 2; unknown confidence earns half credit.
+        result = {'matches': [_match('SQL', confidence='very', importance='mandatory')], 'gaps': []}
+        self.assertEqual(compute_match_score(result), 50)
+
+    def test_nothing_to_score(self):
+        for result in ({}, {'matches': [], 'gaps': []}, None, 'text', {'matches': None, 'gaps': 'x'}):
+            with self.subTest(result=result):
+                self.assertIsNone(compute_match_score(result))
+
+    def test_malformed_items_skipped(self):
+        result = {'matches': ['SQL', None, {'confidence': 'strong'}, _match('Excel')], 'gaps': [42]}
+        self.assertEqual(compute_match_score(result), 100)
