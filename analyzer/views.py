@@ -1,4 +1,4 @@
-import json
+import logging
 import os
 import secrets
 from types import SimpleNamespace
@@ -8,6 +8,7 @@ from django.core.cache import cache
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 from dotenv import load_dotenv
+import groq
 from groq import Groq
 
 from .helpers import extract_cv_summary, extract_jd_summary, parse_json_response
@@ -18,8 +19,32 @@ from .uploads import UploadError, extract_text_from_upload
 
 load_dotenv()
 
+logger = logging.getLogger(__name__)
+
+# A typical analysis takes 2-15 seconds. The timeout stops a stalled call from
+# hanging the request until the platform kills it; one retry covers a brief blip
+# without doubling the wait on a real outage.
+GROQ_TIMEOUT_SECONDS = 30
+GROQ_MAX_RETRIES = 1
+
 GROQ_API_KEY = os.getenv('GROQ_API_KEY')
-groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
+groq_client = (
+    Groq(api_key=GROQ_API_KEY, timeout=GROQ_TIMEOUT_SECONDS, max_retries=GROQ_MAX_RETRIES)
+    if GROQ_API_KEY else None
+)
+
+# What users see when an analysis fails, keyed by the error code stored in the
+# result. Raw exception text can contain API details or parser internals, so it
+# goes to the log and never to the page.
+ERROR_MESSAGES = {
+    'not_configured': 'Analysis is not available right now. Please try again later.',
+    'timeout': 'The analysis took too long. Please try again.',
+    'busy': 'The analysis service is busy right now. Please try again in a few minutes.',
+    'too_long': 'The CV and job description are too long to analyse together. Try shortening them.',
+    'unavailable': "We couldn't reach the analysis service. Please try again in a moment.",
+    'bad_response': 'The analysis came back in an unexpected format. Please try again.',
+    'unexpected': 'Something went wrong during the analysis. Please try again.',
+}
 
 # Unsaved analyses are held in the cache (not the session) so the CV/JD text and
 # result don't sit indefinitely in a session row; each entry expires on its own.
@@ -54,46 +79,77 @@ For each gap's learning_pathway, name specific, well-known resources (for exampl
 # makes the classifications themselves as repeatable as the API allows.
 
 
+def _error_code(exc):
+    """Map an exception from the model call to one of the ERROR_MESSAGES codes."""
+    # APITimeoutError is a subclass of APIConnectionError, so it is checked first.
+    if isinstance(exc, groq.APITimeoutError):
+        return 'timeout'
+    if isinstance(exc, groq.APIConnectionError):
+        return 'unavailable'
+    if isinstance(exc, groq.RateLimitError):
+        return 'busy'
+    if isinstance(exc, groq.BadRequestError) and 'context_length' in str(exc):
+        return 'too_long'
+    if isinstance(exc, groq.APIStatusError) and exc.status_code >= 500:
+        return 'unavailable'
+    return 'unexpected'
+
+
+def _failed(base, code):
+    return {**base, 'status': 'failed', 'result': {'error': code, 'message': ERROR_MESSAGES[code]}}
+
+
+def _response_text(response):
+    try:
+        return response.choices[0].message.content or ''
+    except (AttributeError, IndexError, TypeError):
+        return ''
+
+
 def _run_analysis(cv, jd, title):
-    """Call the model and return the analysis as a dict ready for the cache."""
+    """Call the model and return the analysis as a dict ready for the cache.
+
+    Failures never raise: they return status 'failed' with a code and a
+    message from ERROR_MESSAGES. The real error is logged, not shown.
+    """
     base = {'job_title': title, 'cv_text': cv, 'jd_text': jd, 'match_score': None}
 
+    if groq_client is None:
+        logger.error('GROQ_API_KEY is not set; analysis is disabled')
+        return _failed(base, 'not_configured')
+
     try:
-        if groq_client is None:
-            raise ValueError('GROQ_API_KEY is not set')
-
-        cv_summary = extract_cv_summary(cv)
-        jd_summary = extract_jd_summary(jd)
-
         response = groq_client.chat.completions.create(
             model="openai/gpt-oss-120b",
-            messages=[{"role": "user", "content": PROMPT.format(cv=cv_summary, jd=jd_summary)}],
+            messages=[{"role": "user", "content": PROMPT.format(
+                cv=extract_cv_summary(cv), jd=extract_jd_summary(jd))}],
             temperature=0,
         )
+    except Exception as exc:
+        code = _error_code(exc)
+        # Expected service problems get a one-line warning; anything else
+        # gets the full traceback, since it is probably a bug.
+        if code == 'unexpected':
+            logger.exception('Analysis call failed')
+        else:
+            logger.warning('Analysis call failed (%s): %s', code, exc)
+        return _failed(base, code)
 
-        try:
-            data = parse_json_response(response)
-        except json.JSONDecodeError as jde:
-            raw = getattr(response, 'text', None) or getattr(response, 'content', None)
-            try:
-                raw = raw or response.choices[0].message.content
-            except Exception:
-                raw = raw or ''
-            return {**base, 'status': 'failed',
-                    'result': {'error': 'json_decode_error', 'message': str(jde), 'raw': raw}}
-        except ValueError as ve:
-            raw = getattr(response, 'text', None) or getattr(response, 'content', None) or ''
-            return {**base, 'status': 'failed',
-                    'result': {'error': 'empty_response', 'message': str(ve), 'raw': raw}}
+    try:
+        data = parse_json_response(response)
+    except ValueError:
+        # Covers json.JSONDecodeError (a ValueError subclass) and empty replies.
+        logger.warning('Model returned unparseable output: %.500s', _response_text(response))
+        return _failed(base, 'bad_response')
+    if not isinstance(data, dict):
+        logger.warning('Model returned JSON that is not an object: %.500s', _response_text(response))
+        return _failed(base, 'bad_response')
 
-        # Any score the model includes is overwritten, so the stored result
-        # and the displayed score always agree.
-        score = compute_match_score(data)
-        data['match_score'] = score
-        return {**base, 'status': 'complete', 'result': data, 'match_score': score}
-
-    except Exception as e:
-        return {**base, 'status': 'failed', 'result': {'error': str(e)}}
+    # Any score the model includes is overwritten, so the stored result
+    # and the displayed score always agree.
+    score = compute_match_score(data)
+    data['match_score'] = score
+    return {**base, 'status': 'complete', 'result': data, 'match_score': score}
 
 
 def _remember_token(request, token):

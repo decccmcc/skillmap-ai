@@ -29,9 +29,11 @@ TEST_STORAGES = {
 
 # Loggers that are useful when developing but only noise under test, with the
 # level each is raised to. pypdf warns about the deliberately corrupt PDFs the
-# upload tests feed it.
+# upload tests feed it, and analyzer.views logs the model failures the error
+# tests simulate.
 QUIET_UNDER_TEST = {
     'analyzer.helpers': logging.WARNING,
+    'analyzer.views': logging.CRITICAL,
     'pypdf': logging.ERROR,
 }
 

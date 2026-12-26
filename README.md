@@ -143,6 +143,7 @@ The tests use a fake Groq client, so they never call the real API and don't need
 - the analyze → cache → results flow, including refreshing the results page without calling the model again
 - results being private to the browser session that created them
 - malformed and oversized input, a score added by the model being ignored, and a missing API key
+- model failures (timeouts, rate limits, outages, context-length errors, unexpected exceptions) each showing a friendly message and never the raw error text
 - the score formula: weighting, partial credit, duplicate skills, unexpected labels and malformed output
 - CV uploads: PDF, DOCX (including tables) and TXT, plus unsupported, corrupt, empty and oversized files
 - saving: only the token is trusted, forged fields are ignored, other sessions' tokens are rejected, failed reports can't be saved, a double-click saves once, and saving still works after logging in
@@ -191,6 +192,7 @@ The `Procfile` (`web: gunicorn core.wsgi`) works on Heroku-style platforms. Set 
 - **Ownership is checked in every query.** Saved reports are always fetched with `user=request.user`, so guessing a report ID returns a 404, not someone else's CV.
 - **Inputs are trimmed before the model call.** The extractors keep the sections that carry evidence or requirements. Heading matching is anchored to word boundaries, so "framework" isn't mistaken for a "work" heading, and a sentence like "5 years of experience…" isn't treated as an "Experience" heading.
 - **The model classifies; code scores.** Asking a model for a 0–100 score gave different numbers for the same CV and job description (80 to 90 across 8 runs). The model now sorts each requirement into fixed categories (required or preferred; strong match, partial match or gap) at temperature 0, and `compute_match_score` turns those into a weighted score. The same 8 runs now all score 92, and every score can be traced back to the skills behind it.
+- **Failures are friendly on the page and detailed in the logs.** The model call has a 30-second timeout and one retry. Timeouts, rate limits, outages and over-long inputs each map to a plain message such as "The analysis service is busy right now". The real exception goes to the `analyzer.views` log, because raw API errors can include request details that users shouldn't see.
 - **LLM output is handled defensively.** Responses are parsed with a tolerant JSON extractor, and unexpected labels or malformed items are skipped rather than trusted. A failed parse shows an error state instead of a server error.
 - **No frontend build step.** The UI is server-rendered with hand-written CSS, self-hosted fonts and about 40 lines of progressive-enhancement JavaScript. The app works with JavaScript turned off.
 
@@ -221,7 +223,7 @@ skillmap-ai/
 - [x] Rate limiting on analysis requests
 - [x] Save reports from the server-side cache instead of form fields
 - [x] Upload a CV as PDF or DOCX
-- [ ] Timeouts and friendlier error messages for model calls
+- [x] Timeouts and friendly error messages for model calls
 - [ ] Delete saved reports
 - [ ] Schema validation for model output
 - [ ] Verified learning-resource links (look up and check URLs on the server, not with model-side search)
