@@ -11,6 +11,7 @@ from django.urls import reverse
 from .helpers import extract_cv_summary, extract_jd_summary, parse_json_response
 from .models import GapAnalysis
 from .ratelimit import client_ip
+from .scoring import compute_match_score
 
 
 SAMPLE_ANALYSES = [
@@ -32,7 +33,18 @@ SAMPLE_ANALYSES = [
             'A/B testing, plus Python and dbt/BigQuery '
             'as nice-to-have.'
         ),
-        'expected_score': 88,
+        # SQL, Excel, A/B testing, communication: 4 strong required (12 of 12);
+        # Python partial preferred (0.5 of 1); dbt preferred gap (0 of 1).
+        # 12.5 / 14 = 89.
+        'matches': [
+            {'skill': 'SQL', 'importance': 'required', 'confidence': 'strong'},
+            {'skill': 'Excel', 'importance': 'required', 'confidence': 'strong'},
+            {'skill': 'A/B testing', 'importance': 'required', 'confidence': 'strong'},
+            {'skill': 'Stakeholder communication', 'importance': 'required', 'confidence': 'strong'},
+            {'skill': 'Python', 'importance': 'preferred', 'confidence': 'partial'},
+        ],
+        'gaps': [{'skill': 'dbt', 'importance': 'preferred', 'severity': 'minor'}],
+        'expected_score': 89,
     },
     {
         'name': 'high_match_bi_analyst',
@@ -51,7 +63,19 @@ SAMPLE_ANALYSES = [
             'and cross-functional communication. Preferred: Python, '
             'dbt, and subscription metrics.'
         ),
-        'expected_score': 95,
+        # 4 strong required (12 of 12); Python strong preferred (1 of 1);
+        # dbt partial preferred (0.5 of 1); subscription metrics gap (0 of 1).
+        # 13.5 / 15 = 90.
+        'matches': [
+            {'skill': 'SQL', 'importance': 'required', 'confidence': 'strong'},
+            {'skill': 'Power BI', 'importance': 'required', 'confidence': 'strong'},
+            {'skill': 'KPI dashboards', 'importance': 'required', 'confidence': 'strong'},
+            {'skill': 'Cross-functional communication', 'importance': 'required', 'confidence': 'strong'},
+            {'skill': 'Python', 'importance': 'preferred', 'confidence': 'strong'},
+            {'skill': 'dbt', 'importance': 'preferred', 'confidence': 'partial'},
+        ],
+        'gaps': [{'skill': 'Subscription metrics', 'importance': 'preferred', 'severity': 'minor'}],
+        'expected_score': 90,
     },
     {
         'name': 'low_match_ml_engineer',
@@ -68,7 +92,15 @@ SAMPLE_ANALYSES = [
             'ML foundations, PyTorch/TensorFlow, deployment, '
             'SQL pipelines, and cloud experience.'
         ),
-        'expected_score': 22,
+        # Every requirement is a gap: 0.
+        'matches': [],
+        'gaps': [
+            {'skill': 'Python', 'importance': 'required', 'severity': 'critical'},
+            {'skill': 'PyTorch', 'importance': 'required', 'severity': 'critical'},
+            {'skill': 'Model deployment', 'importance': 'required', 'severity': 'critical'},
+            {'skill': 'Cloud', 'importance': 'required', 'severity': 'moderate'},
+        ],
+        'expected_score': 0,
     },
 ]
 
@@ -107,39 +139,27 @@ def _token_from_redirect_url(url):
     return url.rstrip('/').rsplit('/', 1)[-1]
 
 
-def _fake_json_result(score, label):
-    return json.dumps(
-        {
-            'match_score': score,
-            'summary': f'{label} test summary',
-            'gaps': [
-                {
-                    'skill': 'Example gap',
-                    'severity': 'minor',
-                    'jd_says': 'Needs additional tool familiarity',
-                    'cv_says': None,
-                    'overlap_note': 'Limited direct evidence in CV',
-                    'learning_pathway': 'https://example.com/resource',
-                }
-            ],
-            'matches': [
-                {
-                    'skill': 'SQL',
-                    'confidence': 'strong',
-                    'how': 'Prior analytics experience includes SQL usage',
-                }
-            ],
-        }
-    )
+def _fake_json_result(sample=None, **extra):
+    """The JSON the fake model returns: a sample's classifications, or a default.
+
+    No score is included, because the model isn't asked for one: the view
+    computes it from these classifications. `extra` adds or overrides keys.
+    """
+    if sample is None:
+        # SQL strong required (3 of 3) + a preferred gap (0 of 1) = 75.
+        matches = [{'skill': 'SQL', 'importance': 'required', 'confidence': 'strong',
+                    'how': 'Prior analytics experience includes SQL usage'}]
+        gaps = [{'skill': 'Example gap', 'importance': 'preferred', 'severity': 'minor'}]
+        label = 'default'
+    else:
+        matches, gaps, label = sample['matches'], sample['gaps'], sample['name']
+    return json.dumps({'summary': f'{label} test summary', 'gaps': gaps, 'matches': matches, **extra})
 
 
 class AnalyzeViewTests(TestCase):
     def test_sample_round_trip(self):
         for sample in SAMPLE_ANALYSES:
-            fake_text = _fake_json_result(
-                sample['expected_score'],
-                sample['name'],
-            )
+            fake_text = _fake_json_result(sample)
             with patch('analyzer.views.groq_client', _FakeGroqClient(fake_text)):
                 response = self.client.post(
                     reverse('analyze'),
@@ -168,7 +188,7 @@ class AnalyzeViewTests(TestCase):
 
     def test_other_session_blocked(self):
         sample = SAMPLE_ANALYSES[0]
-        fake_text = _fake_json_result(sample['expected_score'], sample['name'])
+        fake_text = _fake_json_result(sample)
         with patch('analyzer.views.groq_client', _FakeGroqClient(fake_text)):
             post_response = self.client.post(
                 reverse('analyze'),
@@ -185,7 +205,7 @@ class AnalyzeViewTests(TestCase):
 
     def test_refresh_skips_llm(self):
         sample = SAMPLE_ANALYSES[0]
-        fake_text = _fake_json_result(sample['expected_score'], sample['name'])
+        fake_text = _fake_json_result(sample)
         fake_client = _FakeGroqClient(fake_text)
 
         with patch('analyzer.views.groq_client', fake_client) as mock_client, \
@@ -246,7 +266,7 @@ class AnalyzeViewTests(TestCase):
     def test_concurrent_submissions(self):
         sample_a, sample_b = SAMPLE_ANALYSES[0], SAMPLE_ANALYSES[1]
 
-        with patch('analyzer.views.groq_client', _FakeGroqClient(_fake_json_result(sample_a['expected_score'], sample_a['name']))):
+        with patch('analyzer.views.groq_client', _FakeGroqClient(_fake_json_result(sample_a))):
             response_a = self.client.post(
                 reverse('analyze'),
                 {
@@ -256,7 +276,7 @@ class AnalyzeViewTests(TestCase):
                 },
             )
 
-        with patch('analyzer.views.groq_client', _FakeGroqClient(_fake_json_result(sample_b['expected_score'], sample_b['name']))):
+        with patch('analyzer.views.groq_client', _FakeGroqClient(_fake_json_result(sample_b))):
             response_b = self.client.post(
                 reverse('analyze'),
                 {
@@ -276,17 +296,40 @@ class AnalyzeViewTests(TestCase):
         self.assertEqual(page_b.context['analysis'].job_title, sample_b['job_title'])
         self.assertEqual(page_b.context['analysis'].match_score, sample_b['expected_score'])
 
-    def test_score_out_of_range(self):
-        with patch('analyzer.views.groq_client', _FakeGroqClient(_fake_json_result(150, 'bad score'))):
+    def test_model_score_ignored(self):
+        """A score the model adds on its own is replaced by the computed one."""
+        with patch('analyzer.views.groq_client', _FakeGroqClient(_fake_json_result(match_score=150))):
             response = self.client.post(
                 reverse('analyze'),
-                {'job_title': 'Bad score', 'cv_text': 'cv', 'jd_text': 'jd'},
+                {'job_title': 'Model score', 'cv_text': 'cv', 'jd_text': 'jd'},
+                follow=True,
+            )
+
+        analysis = response.context['analysis']
+        self.assertEqual(analysis.status, 'complete')
+        self.assertEqual(analysis.match_score, 75)
+        self.assertEqual(analysis.result['match_score'], 75)
+
+    def test_nothing_to_compare(self):
+        """Empty gaps and matches give no score rather than a misleading 0%."""
+        with patch('analyzer.views.groq_client', _FakeGroqClient(json.dumps({'summary': 's', 'gaps': [], 'matches': []}))):
+            response = self.client.post(
+                reverse('analyze'),
+                {'job_title': 'Empty', 'cv_text': 'cv', 'jd_text': 'jd'},
                 follow=True,
             )
 
         analysis = response.context['analysis']
         self.assertEqual(analysis.status, 'complete')
         self.assertIsNone(analysis.match_score)
+
+    def test_temperature_zero(self):
+        fake = _FakeGroqClient(_fake_json_result())
+        with patch('analyzer.views.groq_client', fake), \
+                patch.object(fake.chat.completions, 'create', wraps=fake.chat.completions.create) as spy:
+            self.client.post(reverse('analyze'), {'cv_text': 'cv', 'jd_text': 'jd'})
+
+        self.assertEqual(spy.call_args.kwargs['temperature'], 0)
 
     def test_missing_api_key(self):
         with patch('analyzer.views.groq_client', None):
@@ -357,7 +400,7 @@ class SaveAnalysisViewTests(TestCase):
 
     def _run(self, client=None, response_text=None):
         client = client or self.client
-        text = response_text or _fake_json_result(self.sample['expected_score'], self.sample['name'])
+        text = response_text or _fake_json_result(self.sample)
         with patch('analyzer.views.groq_client', _FakeGroqClient(text)):
             response = client.post(reverse('analyze'), {
                 'job_title': self.sample['job_title'],
@@ -493,7 +536,7 @@ class CvUploadTests(TestCase):
     """An uploaded CV file is turned into text and used in place of pasted text."""
 
     def _post(self, upload, cv_text=''):
-        fake = _FakeGroqClient(_fake_json_result(70, 'upload'))
+        fake = _FakeGroqClient(_fake_json_result())
         with patch('analyzer.views.groq_client', fake), \
                 patch.object(fake.chat.completions, 'create', wraps=fake.chat.completions.create) as spy:
             response = self.client.post(reverse('analyze'), {
@@ -568,7 +611,7 @@ class CvUploadTests(TestCase):
 class RateLimitTests(TestCase):
     def _post(self, client=None, cv='cv text', **extra):
         client = client or self.client
-        fake = _FakeGroqClient(_fake_json_result(60, 'limit'))
+        fake = _FakeGroqClient(_fake_json_result())
         with patch('analyzer.views.groq_client', fake), \
                 patch.object(fake.chat.completions, 'create', wraps=fake.chat.completions.create) as spy:
             response = client.post(reverse('analyze'), {'cv_text': cv, 'jd_text': 'jd text'}, **extra)
@@ -757,3 +800,63 @@ class ParseJsonResponseTests(SimpleTestCase):
     def test_empty_response(self):
         with self.assertRaises(ValueError):
             parse_json_response('   ')
+
+
+def _match(skill, confidence='strong', importance='required'):
+    return {'skill': skill, 'confidence': confidence, 'importance': importance}
+
+
+def _gap(skill, importance='required'):
+    return {'skill': skill, 'importance': importance}
+
+
+class ComputeMatchScoreTests(SimpleTestCase):
+    def test_all_strong_matches(self):
+        result = {'matches': [_match('SQL'), _match('Excel')], 'gaps': []}
+        self.assertEqual(compute_match_score(result), 100)
+
+    def test_all_gaps(self):
+        result = {'matches': [], 'gaps': [_gap('SQL'), _gap('Docker')]}
+        self.assertEqual(compute_match_score(result), 0)
+
+    def test_weighted_mix(self):
+        # Earned: SQL 3*1.0 + Excel 3*0.5 + dbt 1*0 = 4.5 of 3+3+1 = 7 -> 64.
+        result = {
+            'matches': [_match('SQL'), _match('Excel', confidence='partial')],
+            'gaps': [_gap('dbt', importance='preferred')],
+        }
+        self.assertEqual(compute_match_score(result), 64)
+
+    def test_required_outweighs_preferred(self):
+        missing_required = {'matches': [_match('dbt', importance='preferred')], 'gaps': [_gap('SQL')]}
+        missing_preferred = {'matches': [_match('SQL')], 'gaps': [_gap('dbt', importance='preferred')]}
+        self.assertEqual(compute_match_score(missing_required), 25)
+        self.assertEqual(compute_match_score(missing_preferred), 75)
+
+    def test_same_input_same_score(self):
+        result = {'matches': [_match('SQL', 'partial')], 'gaps': [_gap('Python')]}
+        self.assertEqual({compute_match_score(result) for _ in range(5)}, {25})
+
+    def test_duplicate_skill_counted_once(self):
+        """A skill listed as both a match and a gap counts once, at its best coverage."""
+        result = {'matches': [_match('SQL'), _match('sql ')], 'gaps': [_gap('SQL'), _gap('Docker')]}
+        self.assertEqual(compute_match_score(result), 50)
+
+    def test_labels_case_insensitive(self):
+        result = {'matches': [_match('SQL', confidence='Strong', importance='REQUIRED')],
+                  'gaps': [_gap('dbt', importance='Preferred')]}
+        self.assertEqual(compute_match_score(result), 75)
+
+    def test_unknown_labels_use_defaults(self):
+        # Unknown importance weighs 2; unknown confidence earns half credit.
+        result = {'matches': [_match('SQL', confidence='very', importance='mandatory')], 'gaps': []}
+        self.assertEqual(compute_match_score(result), 50)
+
+    def test_nothing_to_score(self):
+        for result in ({}, {'matches': [], 'gaps': []}, None, 'text', {'matches': None, 'gaps': 'x'}):
+            with self.subTest(result=result):
+                self.assertIsNone(compute_match_score(result))
+
+    def test_malformed_items_skipped(self):
+        result = {'matches': ['SQL', None, {'confidence': 'strong'}, _match('Excel')], 'gaps': [42]}
+        self.assertEqual(compute_match_score(result), 100)

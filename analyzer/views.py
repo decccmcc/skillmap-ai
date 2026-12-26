@@ -13,6 +13,7 @@ from groq import Groq
 from .helpers import extract_cv_summary, extract_jd_summary, parse_json_response
 from .models import GapAnalysis
 from .ratelimit import check_and_consume
+from .scoring import compute_match_score
 from .uploads import UploadError, extract_text_from_upload
 
 load_dotenv()
@@ -31,22 +32,26 @@ MAX_OWNED_TOKENS = 20
 
 PROMPT = """Return valid JSON matching this CV to the JD:
 {{
-  "match_score": 0-100,
   "summary": "2 sentences",
-  "gaps": [{{"skill": "name", "severity": "critical|moderate|minor", "jd_says": "requirement", "cv_says": "null|value", "overlap_note": "reasoning", "learning_pathway": "Pathway to learn this skill, with a rough time to learn and named quality resources"}}],
-  "matches": [{{"skill": "name", "confidence": "strong|partial", "how": "evidence"}}]
+  "gaps": [{{"skill": "name", "importance": "required|preferred", "severity": "critical|moderate|minor", "jd_says": "requirement", "cv_says": "null|value", "overlap_note": "reasoning", "learning_pathway": "Pathway to learn this skill, with a rough time to learn and named quality resources"}}],
+  "matches": [{{"skill": "name", "importance": "required|preferred", "confidence": "strong|partial", "how": "evidence"}}]
 }}
 
 CV: {cv}
 
 JD: {jd}
-If information is missing, use null values but maintain the JSON structure. Focus on the most relevant skills and gaps. If the supplied information is insufficient to determine a match score, return 0 with an appropriate summary and no matches or gaps.
+List each skill or requirement the JD asks for exactly once: in matches if the CV shows evidence of it (strong or partial), otherwise in gaps. Set importance to "required" for must-haves and "preferred" for nice-to-haves, as the JD states them.
+If information is missing, use null values but maintain the JSON structure. If the supplied information is insufficient to compare them, return an appropriate summary and empty gaps and matches.
 For each gap's learning_pathway, name specific, well-known resources (for example the official documentation or a reputable course, by name and provider) but do not include URLs."""
 
 # The model is called without tools. Groq's browser_search was tried for real
 # resource links, but it ran a search per gap and each search adds page content
 # to the context: about 15 searches and 200k prompt tokens per analysis, which
 # took ~30s and overflowed the context window on longer CVs.
+#
+# The model is not asked for a score: it classifies each skill and
+# compute_match_score turns that into a number, so reruns agree. Temperature 0
+# makes the classifications themselves as repeatable as the API allows.
 
 
 def _run_analysis(cv, jd, title):
@@ -63,6 +68,7 @@ def _run_analysis(cv, jd, title):
         response = groq_client.chat.completions.create(
             model="openai/gpt-oss-120b",
             messages=[{"role": "user", "content": PROMPT.format(cv=cv_summary, jd=jd_summary)}],
+            temperature=0,
         )
 
         try:
@@ -80,11 +86,10 @@ def _run_analysis(cv, jd, title):
             return {**base, 'status': 'failed',
                     'result': {'error': 'empty_response', 'message': str(ve), 'raw': raw}}
 
-        try:
-            score = int(data.get("match_score"))
-            score = score if 0 <= score <= 100 else None
-        except (TypeError, ValueError):
-            score = None
+        # Any score the model includes is overwritten, so the stored result
+        # and the displayed score always agree.
+        score = compute_match_score(data)
+        data['match_score'] = score
         return {**base, 'status': 'complete', 'result': data, 'match_score': score}
 
     except Exception as e:
