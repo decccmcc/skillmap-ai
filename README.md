@@ -9,15 +9,16 @@
 
 Skillmap AI is a Django web app that compares a CV against a job description with a large language model. Instead of keyword counting, it checks each requirement against the evidence in the CV. It returns a structured report: an overall score, gaps graded by severity with a learning pathway for each, and the matches it found, with the evidence behind them.
 
-<!-- Live demo: add the deployed URL here once it is live, e.g.
-**[Live demo →](https://your-app.vercel.app)** -->
+**[Live demo →](https://skillmap-ai-one.vercel.app/)**
 
-<!-- Screenshots: save images to docs/screenshots/ and uncomment.
 <p align="center">
-  <img src="docs/screenshots/analyze.png" alt="New analysis form" width="48%">
-  <img src="docs/screenshots/results.png" alt="Gap analysis report" width="48%">
+  <img src="docs/screenshots/analyze.png" alt="New analysis form with a CV and job description pasted in" width="49%">
+  <img src="docs/screenshots/results.png" alt="Gap analysis report showing a match score of 70 and the first two skill gaps" width="49%">
 </p>
--->
+<p align="center">
+  <img src="docs/screenshots/history.png" alt="History page listing three saved reports with their scores" width="70%">
+</p>
+<p align="center"><sub>All screenshots use fictional sample CVs and job descriptions.</sub></p>
 
 ---
 
