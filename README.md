@@ -218,7 +218,6 @@ skillmap-ai/
 ├── accounts/             # allauth login and signup templates
 ├── templates/base.html   # Shared page shell
 ├── static/               # CSS, JS, self-hosted fonts
-├── scripts/              # Standalone extraction check scripts
 └── .github/workflows/    # CI
 ```
 
